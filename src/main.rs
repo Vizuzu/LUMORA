@@ -404,6 +404,8 @@ fn side_button(ui: &mut egui::Ui, label: &str, dot: Color32, selected: bool) -> 
 
 struct App {
     shared: SharedRef,
+    /// Запуск с ключом --minimized (автозапуск): свернуть окно при первом кадре.
+    start_minimized: bool,
     tool: Tool,
     search: String,
     tab: usize,
@@ -432,9 +434,10 @@ fn default_when() -> String {
 }
 
 impl App {
-    fn new(shared: SharedRef) -> Self {
+    fn new(shared: SharedRef, start_minimized: bool) -> Self {
         App {
             shared,
+            start_minimized,
             tool: Tool::Home,
             search: String::new(),
             tab: 0,
@@ -974,6 +977,11 @@ impl eframe::App for App {
         // Обновляем окно раз в секунду, чтобы шли обратные отсчёты.
         ctx.request_repaint_after(Duration::from_secs(1));
 
+        if self.start_minimized {
+            self.start_minimized = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+
         self.sidebar(ctx);
         self.top_bar(ctx);
 
@@ -1002,7 +1010,6 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 760.0])
             .with_min_inner_size([860.0, 560.0])
-            .with_minimized(minimized)
             .with_title(APP_NAME),
         ..Default::default()
     };
@@ -1012,7 +1019,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             setup_style(&cc.egui_ctx);
             spawn_watcher(shared.clone(), cc.egui_ctx.clone());
-            Ok(Box::new(App::new(shared)))
+            Ok(Box::new(App::new(shared, minimized)))
         }),
     )
 }

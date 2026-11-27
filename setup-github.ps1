@@ -1,6 +1,6 @@
 ﻿# setup-github.ps1
 # Устанавливает Git и GitHub CLI, помогает войти в GitHub и публикует проект.
-# После публикации GitHub Actions сам собирает vault.exe.
+# После публикации GitHub Actions сам собирает lumora.exe.
 #
 # Запуск (из папки проекта, где лежит Cargo.toml):
 #   powershell -ExecutionPolicy Bypass -File .\setup-github.ps1
@@ -62,8 +62,8 @@ if (-not $email) {
 }
 
 # 4. Параметры репозитория
-$repo = Read-Host "Название репозитория на GitHub [vault]"
-if (-not $repo) { $repo = "vault" }
+$repo = Read-Host "Название репозитория на GitHub [LUMORA]"
+if (-not $repo) { $repo = "LUMORA" }
 $answer = Read-Host "Сделать репозиторий приватным? (Y/n)"
 $visibility = "--private"
 if ($answer -match '^(n|no|н|нет)$') { $visibility = "--public" }
@@ -76,7 +76,7 @@ if (-not (Test-Path ".git")) {
 git add .
 git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
-    git commit -m "Vault: личные данные и напоминания"
+    git commit -m "LUMORA 1.2.0: данные и напоминания"
     Check "git commit"
 }
 git branch -M main
@@ -92,13 +92,13 @@ if ($hasOrigin) {
 }
 
 Write-Host ""
-Write-Host "Готово. Код отправлен, GitHub Actions собирает vault.exe (обычно 5-10 минут)."
+Write-Host "Готово. Код отправлен, GitHub Actions собирает lumora.exe (обычно 5-10 минут)."
 
 # 7. Релиз с постоянной ссылкой на exe (необязательно)
-$rel = Read-Host "Опубликовать релиз v1.0.0 со ссылкой для скачивания exe? (y/N)"
+$rel = Read-Host "Опубликовать релиз v1.2.0 со ссылкой для скачивания exe? (y/N)"
 if ($rel -match '^(y|yes|д|да)$') {
-    git tag v1.0.0
-    git push origin v1.0.0
+    git tag v1.2.0
+    git push origin v1.2.0
     Check "git push tag"
     Write-Host "Когда сборка закончится, exe появится в разделе Releases репозитория."
 }

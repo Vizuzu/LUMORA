@@ -1,7 +1,9 @@
 [package]
-name = "vault"
-version = "0.1.0"
+name = "lumora"
+version = "1.2.0"
 edition = "2021"
+description = "LUMORA — личные данные и напоминания"
+license = "MIT"
 
 [dependencies]
 eframe = "0.31"
@@ -13,3 +15,4 @@ serde_json = "1"
 [profile.release]
 opt-level = 3
 lto = true
+strip = true

@@ -1,1 +1,5 @@
 /target
+/target-gnu
+/lumora.json
+/lumora.bad.json
+/lumora.json.tmp

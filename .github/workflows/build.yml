@@ -1,4 +1,4 @@
-name: Build Windows EXE
+name: Build LUMORA
 
 on:
   push:
@@ -25,11 +25,12 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vault-windows
-          path: target/release/vault.exe
+          name: lumora-windows
+          path: target/release/lumora.exe
 
-      - name: Publish release (only for tags like v1.0.0)
+      - name: Publish release (only for tags like v1.2.0)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/release/vault.exe
+          files: target/release/lumora.exe
+          generate_release_notes: true

@@ -13,12 +13,12 @@ use eframe::egui::{
 use notify_rust::Notification;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 const APP_NAME: &str = "LUMORA";
-const APP_VERSION: &str = "1.2.0";
+const APP_VERSION: &str = "1.3.0";
 
 // ───────────────────────── Цвета ─────────────────────────
 
@@ -38,12 +38,22 @@ const DANGER: Color32 = Color32::from_rgb(232, 106, 106);
 // ───────────────────────── Данные и хранение ─────────────────────────
 
 #[derive(Serialize, Deserialize, Clone)]
+struct Attachment {
+    /// Имя, которое видит пользователь.
+    name: String,
+    /// Имя копии в папке lumora-files.
+    file: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
 struct Entry {
     id: u32,
     title: String,
     value: String,
     #[serde(default)]
     secret: bool,
+    #[serde(default)]
+    attachments: Vec<Attachment>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -64,6 +74,45 @@ struct Store {
     reminders: Vec<Reminder>,
     #[serde(default)]
     next_id: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Settings {
+    #[serde(default = "default_ui_scale")]
+    ui_scale: f32,
+    #[serde(default = "default_dialog_scale")]
+    dialog_scale: f32,
+    #[serde(default = "default_title_from")]
+    title_from: [u8; 3],
+    #[serde(default = "default_title_to")]
+    title_to: [u8; 3],
+}
+
+fn default_ui_scale() -> f32 {
+    1.0
+}
+
+fn default_dialog_scale() -> f32 {
+    1.2
+}
+
+fn default_title_from() -> [u8; 3] {
+    [243, 243, 246]
+}
+
+fn default_title_to() -> [u8; 3] {
+    [139, 124, 255]
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            ui_scale: default_ui_scale(),
+            dialog_scale: default_dialog_scale(),
+            title_from: default_title_from(),
+            title_to: default_title_to(),
+        }
+    }
 }
 
 /// Общее состояние: его читает окно и фоновый поток напоминаний.
@@ -130,6 +179,32 @@ fn legacy_paths() -> Vec<PathBuf> {
     paths
 }
 
+fn settings_path() -> PathBuf {
+    data_path().with_file_name("settings.json")
+}
+
+fn load_settings() -> Settings {
+    let mut settings = std::fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
+        .unwrap_or_default();
+    settings.ui_scale = settings.ui_scale.clamp(0.8, 1.3);
+    settings.dialog_scale = settings.dialog_scale.clamp(0.9, 1.5);
+    settings
+}
+
+/// Копии прикреплённых файлов лежат рядом с базой данных.
+fn attachments_dir() -> PathBuf {
+    data_path()
+        .parent()
+        .map(|dir| dir.join("lumora-files"))
+        .unwrap_or_else(|| PathBuf::from("lumora-files"))
+}
+
+fn rgb(color: [u8; 3]) -> Color32 {
+    Color32::from_rgb(color[0], color[1], color[2])
+}
+
 fn save(shared: &mut Shared) {
     let path = data_path();
     let result = (|| -> std::io::Result<()> {
@@ -143,6 +218,84 @@ fn save(shared: &mut Shared) {
     })();
     if let Err(e) = result {
         shared.error = Some(format!("Не удалось сохранить данные: {e}"));
+    }
+}
+
+fn attachment_kind(name: &str) -> (&'static str, &'static str) {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico" | "tif" | "tiff" => {
+            ("IMG", "Изображение")
+        }
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "flv" | "m4v" => ("VID", "Видео"),
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" => ("AUD", "Аудио"),
+        "pdf" => ("PDF", "PDF"),
+        "doc" | "docx" => ("DOC", "Документ"),
+        "xls" | "xlsx" => ("XLS", "Таблица"),
+        "zip" | "rar" | "7z" => ("ZIP", "Архив"),
+        _ => ("FILE", "Файл"),
+    }
+}
+
+fn safe_file_name(original: &str) -> String {
+    let cleaned: String = original
+        .chars()
+        .map(|ch| {
+            if r#"<>:"/\|?*"#.contains(ch) {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').to_string();
+    let name = if trimmed.is_empty() {
+        "file".to_string()
+    } else {
+        trimmed
+    };
+    name.chars().take(80).collect()
+}
+
+fn copy_attachment(id: u32, src: &Path) -> Result<Attachment, String> {
+    let dir = attachments_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let display = src
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if display.is_empty() {
+        return Err("У выбранного файла нет имени".to_string());
+    }
+    let safe = safe_file_name(&display);
+    let mut file = format!("{id}-{safe}");
+    let mut n = 2;
+    while dir.join(&file).exists() {
+        file = format!("{id}-{n}-{safe}");
+        n += 1;
+    }
+    std::fs::copy(src, dir.join(&file)).map_err(|e| e.to_string())?;
+    Ok(Attachment {
+        name: display,
+        file,
+    })
+}
+
+fn open_file(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(path)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
     }
 }
 
@@ -434,92 +587,129 @@ fn setup_style(ctx: &egui::Context) {
     });
 }
 
-fn paint_tracked(
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    Color32::from_rgb(
+        (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t).round() as u8,
+        (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t).round() as u8,
+        (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t).round() as u8,
+    )
+}
+
+fn paint_gradient_word(
     p: &egui::Painter,
     center: Pos2,
     text: &str,
     size: f32,
     tracking: f32,
-    color: Color32,
+    from: Color32,
+    to: Color32,
+    phase: f32,
 ) {
     let font = FontId::proportional(size);
     let galleys: Vec<_> = text
         .chars()
-        .map(|ch| p.layout_no_wrap(ch.to_string(), font.clone(), color))
+        .map(|ch| p.layout_no_wrap(ch.to_string(), font.clone(), TEXT))
         .collect();
     let total: f32 = galleys.iter().map(|g| g.size().x).sum::<f32>()
         + tracking * (galleys.len().saturating_sub(1)) as f32;
-    let mut x = center.x - total / 2.0;
+    let start_x = center.x - total / 2.0;
+    let mut x = start_x;
     for g in galleys {
         let w = g.size().x;
         let h = g.size().y;
-        p.galley(pos2(x, center.y - h / 2.0), g, color);
+        let t = ((x - start_x) / total.max(1.0) + phase).rem_euclid(1.0);
+        let wave = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
+        let color = lerp_color(from, to, wave);
+        p.galley_with_override_text_color(pos2(x, center.y - h / 2.0), g, color);
         x += w + tracking;
     }
 }
 
-fn dialog_header(ui: &mut egui::Ui, caption: &str, title: &str) -> bool {
+fn scale_dialog_ui(ui: &mut egui::Ui, k: f32) {
+    if (k - 1.0).abs() < 0.001 {
+        return;
+    }
+    let style = ui.style_mut();
+    for font in style.text_styles.values_mut() {
+        font.size *= k;
+    }
+    style.spacing.item_spacing *= k;
+    style.spacing.button_padding *= k;
+    style.spacing.interact_size *= k;
+}
+
+fn dialog_header(ui: &mut egui::Ui, caption: &str, title: &str, k: f32) -> bool {
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 50.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 50.0 * k), Sense::hover());
     let p = ui.painter().clone();
     p.text(
-        pos2(rect.left(), rect.top() + 4.0),
+        pos2(rect.left(), rect.top() + 4.0 * k),
         Align2::LEFT_TOP,
         caption,
-        FontId::proportional(9.5),
+        FontId::proportional(9.5 * k),
         FAINT,
     );
     p.with_clip_rect(Rect::from_min_max(
         pos2(rect.left(), rect.top()),
-        pos2(rect.right() - 40.0, rect.bottom()),
+        pos2(rect.right() - 40.0 * k, rect.bottom()),
     ))
     .text(
-        pos2(rect.left(), rect.top() + 19.0),
+        pos2(rect.left(), rect.top() + 19.0 * k),
         Align2::LEFT_TOP,
         title,
-        FontId::proportional(20.0),
+        FontId::proportional(20.0 * k),
         TEXT,
     );
 
     let btn = Rect::from_center_size(
-        pos2(rect.right() - 12.0, rect.top() + 14.0),
-        Vec2::splat(28.0),
+        pos2(rect.right() - 12.0 * k, rect.top() + 14.0 * k),
+        Vec2::splat(28.0 * k),
     );
     let resp = ui.interact(btn, ui.id().with(("dialog_close", caption)), Sense::click());
     if resp.hovered() {
-        p.rect_filled(btn, CornerRadius::same(8), CARD_HOVER);
+        p.rect_filled(btn, CornerRadius::same((8.0 * k) as u8), CARD_HOVER);
     }
     let c = btn.center();
     let col = if resp.hovered() { TEXT } else { MUTED };
     p.line_segment(
-        [c + vec2(-4.0, -4.0), c + vec2(4.0, 4.0)],
+        [c + vec2(-4.0 * k, -4.0 * k), c + vec2(4.0 * k, 4.0 * k)],
         Stroke::new(1.3_f32, col),
     );
     p.line_segment(
-        [c + vec2(4.0, -4.0), c + vec2(-4.0, 4.0)],
+        [c + vec2(4.0 * k, -4.0 * k), c + vec2(-4.0 * k, 4.0 * k)],
         Stroke::new(1.3_f32, col),
     );
-    ui.add_space(12.0);
+    ui.add_space(12.0 * k);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-fn dialog(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+fn dialog(
+    ctx: &egui::Context,
+    id: &str,
+    width: f32,
+    k: f32,
+    add: impl FnOnce(&mut egui::Ui),
+) {
     egui::Window::new(id)
         .id(Id::new(("lumora_dialog", id)))
         .title_bar(false)
         .resizable(false)
         .collapsible(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .min_width(width)
-        .max_width(width)
+        .min_width(width * k)
+        .max_width(width * k)
         .frame(
             Frame::new()
                 .fill(PANEL)
-                .corner_radius(CornerRadius::same(16))
-                .inner_margin(Margin::same(22))
+                .corner_radius(CornerRadius::same((16.0 * k) as u8))
+                .inner_margin(Margin::same((22.0 * k) as i8))
                 .stroke(Stroke::new(1.0_f32, BORDER)),
         )
-        .show(ctx, add);
+        .show(ctx, |ui| {
+            scale_dialog_ui(ui, k);
+            add(ui);
+        });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -536,10 +726,10 @@ fn text_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
         .x
 }
 
-fn button(ui: &mut egui::Ui, text: &str, kind: BtnKind) -> egui::Response {
-    let font = FontId::proportional(13.0);
-    let w = (text_width(ui, text, 13.0) + 34.0).max(74.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+fn button(ui: &mut egui::Ui, text: &str, kind: BtnKind, k: f32) -> egui::Response {
+    let font = FontId::proportional(13.0 * k);
+    let w = (text_width(ui, text, 13.0 * k) + 34.0 * k).max(74.0 * k);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0 * k), Sense::click());
     let hover = resp.hovered();
     let p = ui.painter();
     let (fill, col) = match kind {
@@ -562,61 +752,68 @@ fn button(ui: &mut egui::Ui, text: &str, kind: BtnKind) -> egui::Response {
     };
     match kind {
         BtnKind::Primary => {
-            p.rect_filled(rect, CornerRadius::same(9), fill);
+            p.rect_filled(rect, CornerRadius::same((9.0 * k) as u8), fill);
         }
         _ => {
             p.rect_filled(
                 rect,
-                CornerRadius::same(9),
+                CornerRadius::same((9.0 * k) as u8),
                 if hover { BORDER_HOVER } else { BORDER },
             );
-            p.rect_filled(rect.shrink(1.0), CornerRadius::same(8), fill);
+            p.rect_filled(
+                rect.shrink(1.0 * k),
+                CornerRadius::same((8.0 * k) as u8),
+                fill,
+            );
         }
     }
     p.text(rect.center(), Align2::CENTER_CENTER, text, font, col);
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-fn chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let w = text_width(ui, text, 11.0) + 24.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 27.0), Sense::click());
+fn chip(ui: &mut egui::Ui, text: &str, selected: bool, k: f32) -> egui::Response {
+    let w = text_width(ui, text, 11.0 * k) + 24.0 * k;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 27.0 * k), Sense::click());
     let p = ui.painter();
-    p.rect_filled(
-        rect,
-        CornerRadius::same(14),
-        if resp.hovered() { CARD_HOVER } else { FIELD },
-    );
+    let (fill, col) = if selected {
+        (ACCENT, Color32::from_rgb(10, 10, 12))
+    } else if resp.hovered() {
+        (CARD_HOVER, TEXT)
+    } else {
+        (FIELD, MUTED)
+    };
+    p.rect_filled(rect, CornerRadius::same((14.0 * k) as u8), fill);
     p.text(
         rect.center(),
         Align2::CENTER_CENTER,
         text,
-        FontId::proportional(11.0),
-        if resp.hovered() { TEXT } else { MUTED },
+        FontId::proportional(11.0 * k),
+        col,
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-fn caption(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(9.5).color(FAINT));
+fn caption(ui: &mut egui::Ui, text: &str, k: f32) {
+    ui.label(RichText::new(text).size(9.5 * k).color(FAINT));
 }
 
-fn check_row(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> egui::Response {
+fn check_row(ui: &mut egui::Ui, checked: &mut bool, text: &str, k: f32) -> egui::Response {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0 * k), Sense::click());
     let p = ui.painter();
     let hover = resp.hovered();
     let box_rect = Rect::from_center_size(
-        pos2(rect.left() + 8.0, rect.center().y),
-        Vec2::splat(15.0),
+        pos2(rect.left() + 8.0 * k, rect.center().y),
+        Vec2::splat(15.0 * k),
     );
     p.rect_filled(
         box_rect,
-        CornerRadius::same(4),
+        CornerRadius::same((4.0 * k) as u8),
         if hover { BORDER_HOVER } else { BORDER },
     );
     p.rect_filled(
-        box_rect.shrink(1.0),
-        CornerRadius::same(3),
+        box_rect.shrink(1.0 * k),
+        CornerRadius::same((3.0 * k) as u8),
         if *checked {
             ACCENT
         } else if hover {
@@ -628,19 +825,25 @@ fn check_row(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> egui::Respons
     if *checked {
         let c = box_rect.center();
         p.line_segment(
-            [pos2(c.x - 3.0, c.y), pos2(c.x - 0.8, c.y + 2.4)],
+            [
+                pos2(c.x - 3.0 * k, c.y),
+                pos2(c.x - 0.8 * k, c.y + 2.4 * k),
+            ],
             Stroke::new(1.5_f32, BG),
         );
         p.line_segment(
-            [pos2(c.x - 0.8, c.y + 2.4), pos2(c.x + 3.6, c.y - 2.6)],
+            [
+                pos2(c.x - 0.8 * k, c.y + 2.4 * k),
+                pos2(c.x + 3.6 * k, c.y - 2.6 * k),
+            ],
             Stroke::new(1.5_f32, BG),
         );
     }
     p.text(
-        pos2(rect.left() + 25.0, rect.center().y),
+        pos2(rect.left() + 25.0 * k, rect.center().y),
         Align2::LEFT_CENTER,
         text,
-        FontId::proportional(12.0),
+        FontId::proportional(12.0 * k),
         if hover { TEXT } else { MUTED },
     );
     if resp.clicked() {
@@ -649,14 +852,14 @@ fn check_row(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> egui::Respons
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-fn note_box(ui: &mut egui::Ui, text: &str) {
+fn note_box(ui: &mut egui::Ui, text: &str, k: f32) {
     Frame::new()
         .fill(CARD)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(14, 12))
+        .corner_radius(CornerRadius::same((10.0 * k) as u8))
+        .inner_margin(Margin::symmetric((14.0 * k) as i8, (12.0 * k) as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(text).size(13.0).color(MUTED));
+            ui.label(RichText::new(text).size(13.0 * k).color(MUTED));
         });
 }
 
@@ -693,6 +896,7 @@ struct App {
     revealed: HashSet<u32>,
     copied: bool,
     autostart: bool,
+    settings: Settings,
     settings_msg: String,
 }
 
@@ -724,8 +928,46 @@ impl App {
             revealed: HashSet::new(),
             copied: false,
             autostart: autostart_enabled(),
+            settings: load_settings(),
             settings_msg: String::new(),
         }
+    }
+
+    fn save_settings(&self) {
+        if let Ok(text) = serde_json::to_string_pretty(&self.settings) {
+            if let Some(dir) = settings_path().parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(settings_path(), text);
+        }
+    }
+
+    fn attach_file(&mut self, id: u32, src: &Path) {
+        match copy_attachment(id, src) {
+            Ok(attachment) => {
+                let mut g = lock(&self.shared);
+                if let Some(entry) = g.store.entries.iter_mut().find(|e| e.id == id) {
+                    entry.attachments.push(attachment);
+                    save(&mut g);
+                } else {
+                    let _ = std::fs::remove_file(attachments_dir().join(&attachment.file));
+                }
+            }
+            Err(err) => {
+                lock(&self.shared).error = Some(format!("Не удалось прикрепить файл: {err}"));
+            }
+        }
+    }
+
+    fn remove_attachment(&mut self, id: u32, file: &str) {
+        {
+            let mut g = lock(&self.shared);
+            if let Some(entry) = g.store.entries.iter_mut().find(|e| e.id == id) {
+                entry.attachments.retain(|a| a.file != file);
+                save(&mut g);
+            }
+        }
+        let _ = std::fs::remove_file(attachments_dir().join(file));
     }
 
     // ── шапка ──
@@ -736,11 +978,12 @@ impl App {
         let mut close = false;
 
         egui::TopBottomPanel::top("header")
-            .exact_height(112.0)
+            .exact_height(124.0)
             .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(40, 0)))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
                 let p = ui.painter().clone();
+                let phase = ctx.input(|i| i.time) as f32 * 0.11;
 
                 // Перетаскивание окна за свободную часть шапки.
                 let drag_rect =
@@ -754,17 +997,19 @@ impl App {
                 }
                 drag.on_hover_cursor(CursorIcon::Grab);
 
-                paint_tracked(
+                paint_gradient_word(
                     &p,
-                    pos2(rect.center().x, rect.top() + 50.0),
+                    pos2(rect.center().x, rect.top() + 57.0),
                     APP_NAME,
-                    31.0,
-                    7.0,
-                    TEXT,
+                    38.5,
+                    8.5,
+                    rgb(self.settings.title_from),
+                    rgb(self.settings.title_to),
+                    phase,
                 );
 
                 p.text(
-                    pos2(rect.left(), rect.top() + 49.0),
+                    pos2(rect.left(), rect.top() + 57.0),
                     Align2::LEFT_CENTER,
                     format!("v{APP_VERSION}"),
                     FontId::proportional(10.0),
@@ -772,7 +1017,7 @@ impl App {
                 );
 
                 let btn = Rect::from_center_size(
-                    pos2(rect.right() - 160.0, rect.top() + 49.0),
+                    pos2(rect.right() - 160.0, rect.top() + 57.0),
                     vec2(96.0, 30.0),
                 );
                 let resp = ui.interact(btn, Id::new("open_settings"), Sense::click());
@@ -792,7 +1037,7 @@ impl App {
                 }
                 resp.on_hover_cursor(CursorIcon::PointingHand);
 
-                let y = rect.top() + 49.0;
+                let y = rect.top() + 57.0;
                 if window_button(ui, &p, pos2(rect.right() - 84.0, y), 0) {
                     minimize = true;
                 }
@@ -827,10 +1072,11 @@ impl App {
     // ── колонки ──
 
     fn data_column(&mut self, ui: &mut egui::Ui, entries: &[Entry]) {
-        if column_header(ui, "ДАННЫЕ", entries.len(), "data_add") {
-            self.start_data_form(None);
+        column_header(ui, "ДАННЫЕ", entries.len());
+        if add_tile(ui).clicked() {
+            self.overlay = Overlay::Add;
         }
-        ui.add_space(2.0);
+        ui.add_space(10.0);
 
         let height = ui.available_height().max(80.0);
         ScrollArea::vertical()
@@ -840,15 +1086,12 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if entries.is_empty() {
-                    if add_tile(ui).clicked() {
-                        self.overlay = Overlay::Add;
-                    }
-                    ui.add_space(10.0);
                     ui.label(
                         RichText::new("Добавьте данные или напоминание")
                             .size(11.0)
                             .color(FAINT),
                     );
+                    ui.add_space(8.0);
                 }
                 for e in entries {
                     if data_card(ui, &e.title).clicked() {
@@ -862,10 +1105,11 @@ impl App {
     }
 
     fn reminder_column(&mut self, ui: &mut egui::Ui, reminders: &[Reminder]) {
-        if column_header(ui, "НАПОМИНАНИЯ", reminders.len(), "reminders_add") {
-            self.start_reminder_form();
+        column_header(ui, "НАПОМИНАНИЯ", reminders.len());
+        if add_tile(ui).clicked() {
+            self.overlay = Overlay::Add;
         }
-        ui.add_space(2.0);
+        ui.add_space(10.0);
 
         let height = ui.available_height().max(80.0);
         ScrollArea::vertical()
@@ -875,8 +1119,8 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if reminders.is_empty() {
-                    ui.add_space(14.0);
-                    ui.label(RichText::new("Пока нет напоминаний").size(12.0).color(FAINT));
+                    ui.label(RichText::new("Пока нет напоминаний").size(11.0).color(FAINT));
+                    ui.add_space(8.0);
                 }
                 for r in reminders {
                     if reminder_card(ui, r).clicked() {
@@ -938,7 +1182,7 @@ impl App {
                     ui.add_space(2.0);
                     ui.label(RichText::new(err).size(12.5).color(TEXT));
                     ui.add_space(8.0);
-                    if button(ui, "Закрыть", BtnKind::Ghost).clicked() {
+                    if button(ui, "Закрыть", BtnKind::Ghost, 1.0).clicked() {
                         close = true;
                     }
                 });
@@ -966,7 +1210,7 @@ impl App {
                         ui.label(RichText::new(a).size(14.0).color(TEXT));
                     }
                     ui.add_space(8.0);
-                    if button(ui, "Понятно", BtnKind::Ghost).clicked() {
+                    if button(ui, "Понятно", BtnKind::Ghost, 1.0).clicked() {
                         clear = true;
                     }
                 });
@@ -993,19 +1237,20 @@ impl App {
 
     fn add_dialog(&mut self, ctx: &egui::Context) {
         let mut close = false;
-        dialog(ctx, "add_choice", 400.0, |ui| {
-            if dialog_header(ui, "ДОБАВИТЬ", "Что добавить?") {
+        let k = self.settings.dialog_scale;
+        dialog(ctx, "add_choice", 400.0, k, |ui| {
+            if dialog_header(ui, "ДОБАВИТЬ", "Что добавить?", k) {
                 close = true;
             }
-            if choice_row(ui, "Данные", "Пароль, номер, заметка") {
+            if choice_row(ui, "Данные", "Заметка, пароль, файлы", k) {
                 self.start_data_form(None);
             }
-            ui.add_space(8.0);
-            if choice_row(ui, "Напоминание", "Дата и время события") {
+            ui.add_space(8.0 * k);
+            if choice_row(ui, "Напоминание", "Дата и время события", k) {
                 self.start_reminder_form();
             }
-            ui.add_space(8.0);
-            if button(ui, "Отмена", BtnKind::Ghost).clicked() {
+            ui.add_space(8.0 * k);
+            if button(ui, "Отмена", BtnKind::Ghost, k).clicked() {
                 close = true;
             }
         });
@@ -1018,8 +1263,9 @@ impl App {
         let editing = self.d_edit.is_some();
         let mut close = false;
         let mut submit = false;
+        let k = self.settings.dialog_scale;
 
-        dialog(ctx, "data_form", 440.0, |ui| {
+        dialog(ctx, "data_form", 440.0, k, |ui| {
             if dialog_header(
                 ui,
                 "ДАННЫЕ",
@@ -1028,46 +1274,62 @@ impl App {
                 } else {
                     "Новая запись"
                 },
+                k,
             ) {
                 close = true;
             }
 
-            ui.label(RichText::new("Название").size(11.0).color(MUTED));
-            ui.add_space(3.0);
+            ui.label(RichText::new("Название").size(11.0 * k).color(MUTED));
+            ui.add_space(3.0 * k);
             ui.add(
                 egui::TextEdit::singleline(&mut self.d_title)
                     .desired_width(f32::INFINITY)
                     .hint_text("Например: Паспорт"),
             );
-            ui.add_space(10.0);
+            ui.add_space(10.0 * k);
 
-            ui.label(RichText::new("Значение").size(11.0).color(MUTED));
-            ui.add_space(3.0);
+            ui.label(RichText::new("Значение").size(11.0 * k).color(MUTED));
+            ui.add_space(3.0 * k);
             ui.add(
                 egui::TextEdit::multiline(&mut self.d_value)
                     .desired_rows(4)
                     .desired_width(f32::INFINITY)
                     .hint_text("Текст, номер или пароль"),
             );
-            ui.add_space(10.0);
+            ui.add_space(10.0 * k);
 
-            check_row(ui, &mut self.d_secret, "Скрывать значение");
+            check_row(ui, &mut self.d_secret, "Скрывать значение", k);
+            ui.add_space(4.0 * k);
+            ui.label(
+                RichText::new("Файлы можно прикрепить после сохранения.")
+                    .size(10.0 * k)
+                    .color(FAINT),
+            );
 
             if !self.d_error.is_empty() {
-                ui.add_space(4.0);
-                ui.label(RichText::new(self.d_error.as_str()).size(12.0).color(DANGER));
+                ui.add_space(6.0 * k);
+                ui.label(
+                    RichText::new(self.d_error.as_str())
+                        .size(12.0 * k)
+                        .color(DANGER),
+                );
             }
 
-            ui.add_space(16.0);
+            ui.add_space(16.0 * k);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, if editing { "Сохранить" } else { "Добавить" }, BtnKind::Primary)
-                        .clicked()
+                    if button(
+                        ui,
+                        if editing { "Сохранить" } else { "Добавить" },
+                        BtnKind::Primary,
+                        k,
+                    )
+                    .clicked()
                     {
                         submit = true;
                     }
-                    ui.add_space(4.0);
-                    if button(ui, "Отмена", BtnKind::Ghost).clicked() {
+                    ui.add_space(4.0 * k);
+                    if button(ui, "Отмена", BtnKind::Ghost, k).clicked() {
                         close = true;
                     }
                 });
@@ -1100,6 +1362,7 @@ impl App {
                         title,
                         value,
                         secret,
+                        attachments: Vec::new(),
                     });
                 }
                 save(&mut g);
@@ -1122,36 +1385,41 @@ impl App {
         } else {
             entry.value.clone()
         };
+        let k = self.settings.dialog_scale;
 
         let mut close = false;
         let mut edit = false;
         let mut delete = false;
+        let mut delete_file: Option<String> = None;
 
-        dialog(ctx, "data_view", 460.0, |ui| {
-            if dialog_header(ui, "ДАННЫЕ", &entry.title) {
+        dialog(ctx, "data_view", 460.0, k, |ui| {
+            if dialog_header(ui, "ДАННЫЕ", &entry.title, k) {
                 close = true;
             }
 
             Frame::new()
                 .fill(CARD)
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(14))
+                .corner_radius(CornerRadius::same((10.0 * k) as u8))
+                .inner_margin(Margin::same((14.0 * k) as i8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(
                         egui::Label::new(
-                            RichText::new(shown_value.as_str()).size(13.5).color(TEXT),
+                            RichText::new(shown_value.as_str())
+                                .size(13.5 * k)
+                                .color(TEXT),
                         )
                         .selectable(true),
                     );
                 });
 
             if entry.secret {
-                ui.add_space(8.0);
+                ui.add_space(8.0 * k);
                 if button(
                     ui,
                     if hidden { "Показать" } else { "Скрыть" },
                     BtnKind::Ghost,
+                    k,
                 )
                 .clicked()
                 {
@@ -1163,35 +1431,73 @@ impl App {
                 }
             }
 
-            if !self.copied {
-                ui.add_space(2.0);
+            ui.add_space(14.0 * k);
+            caption(ui, "ФАЙЛЫ", k);
+            ui.add_space(4.0 * k);
+            if button(ui, "Прикрепить файл", BtnKind::Ghost, k).clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Прикрепить файл")
+                    .pick_file()
+                {
+                    self.attach_file(id, &path);
+                }
             }
-            ui.add_space(14.0);
+
+            if !entry.attachments.is_empty() {
+                ui.add_space(6.0 * k);
+                ScrollArea::vertical()
+                    .id_salt("lumora_attachments")
+                    .max_height(170.0 * k)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for a in &entry.attachments {
+                            let (open, remove) = attachment_row(ui, a, k);
+                            if open {
+                                open_file(&attachments_dir().join(&a.file));
+                            }
+                            if remove {
+                                delete_file = Some(a.file.clone());
+                            }
+                            ui.add_space(6.0 * k);
+                        }
+                    });
+            }
+
+            ui.add_space(14.0 * k);
             ui.horizontal(|ui| {
-                if button(ui, "Удалить", BtnKind::Danger).clicked() {
+                if button(ui, "Удалить", BtnKind::Danger, k).clicked() {
                     delete = true;
                 }
-                if button(ui, "Изменить", BtnKind::Ghost).clicked() {
+                if button(ui, "Изменить", BtnKind::Ghost, k).clicked() {
                     edit = true;
                 }
-                if button(ui, "Копировать", BtnKind::Primary).clicked() {
+                if button(ui, "Копировать", BtnKind::Primary, k).clicked() {
                     ui.ctx().copy_text(entry.value.clone());
                     self.copied = true;
                 }
                 if self.copied {
-                    ui.label(RichText::new("Скопировано").size(11.0).color(FAINT));
+                    ui.label(RichText::new("Скопировано").size(11.0 * k).color(FAINT));
                 }
             });
         });
 
+        if let Some(file) = delete_file {
+            self.remove_attachment(id, &file);
+        }
         if edit {
             self.start_data_form(Some(id));
         }
         if delete {
-            let mut g = lock(&self.shared);
-            g.store.entries.retain(|e| e.id != id);
-            save(&mut g);
-            drop(g);
+            let files: Vec<String> = entry.attachments.iter().map(|a| a.file.clone()).collect();
+            {
+                let mut g = lock(&self.shared);
+                g.store.entries.retain(|e| e.id != id);
+                save(&mut g);
+            }
+            for file in files {
+                let _ = std::fs::remove_file(attachments_dir().join(file));
+            }
             self.revealed.remove(&id);
             self.overlay = Overlay::None;
         }
@@ -1203,61 +1509,62 @@ impl App {
     fn reminder_form(&mut self, ctx: &egui::Context) {
         let mut close = false;
         let mut create = false;
+        let k = self.settings.dialog_scale;
 
-        dialog(ctx, "reminder_form", 440.0, |ui| {
-            if dialog_header(ui, "НАПОМИНАНИЕ", "Новое напоминание") {
+        dialog(ctx, "reminder_form", 440.0, k, |ui| {
+            if dialog_header(ui, "НАПОМИНАНИЕ", "Новое напоминание", k) {
                 close = true;
             }
 
-            ui.label(RichText::new("О чём напомнить").size(11.0).color(MUTED));
-            ui.add_space(3.0);
+            ui.label(RichText::new("О чём напомнить").size(11.0 * k).color(MUTED));
+            ui.add_space(3.0 * k);
             ui.add(
                 egui::TextEdit::singleline(&mut self.r_title)
                     .desired_width(f32::INFINITY)
                     .hint_text("Название напоминания"),
             );
-            ui.add_space(10.0);
+            ui.add_space(10.0 * k);
 
-            ui.label(RichText::new("Когда").size(11.0).color(MUTED));
-            ui.add_space(3.0);
+            ui.label(RichText::new("Когда").size(11.0 * k).color(MUTED));
+            ui.add_space(3.0 * k);
             ui.add(
                 egui::TextEdit::singleline(&mut self.r_when)
                     .desired_width(f32::INFINITY)
                     .hint_text("2026-12-31 18:30 или +30m"),
             );
-            ui.add_space(6.0);
+            ui.add_space(6.0 * k);
             ui.horizontal_wrapped(|ui| {
-                if chip(ui, "+10 мин").clicked() {
+                if chip(ui, "+10 мин", false, k).clicked() {
                     self.r_when = (Local::now() + ChronoDuration::minutes(10))
                         .format(DATE_FMT)
                         .to_string();
                 }
-                if chip(ui, "+1 час").clicked() {
+                if chip(ui, "+1 час", false, k).clicked() {
                     self.r_when = (Local::now() + ChronoDuration::hours(1))
                         .format(DATE_FMT)
                         .to_string();
                 }
-                if chip(ui, "+1 день").clicked() {
+                if chip(ui, "+1 день", false, k).clicked() {
                     self.r_when = (Local::now() + ChronoDuration::days(1))
                         .format(DATE_FMT)
                         .to_string();
                 }
-                if chip(ui, "Завтра 09:00").clicked() {
+                if chip(ui, "Завтра 09:00", false, k).clicked() {
                     self.r_when = (Local::now() + ChronoDuration::days(1))
                         .format("%Y-%m-%d 09:00")
                         .to_string();
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(4.0 * k);
             ui.label(
                 RichText::new("Можно ввести дату вручную или таймер: +30m, +2h, +3d.")
-                    .size(10.5)
+                    .size(10.5 * k)
                     .color(FAINT),
             );
-            ui.add_space(10.0);
+            ui.add_space(10.0 * k);
 
-            ui.label(RichText::new("Пояснение").size(11.0).color(MUTED));
-            ui.add_space(3.0);
+            ui.label(RichText::new("Пояснение").size(11.0 * k).color(MUTED));
+            ui.add_space(3.0 * k);
             ui.add(
                 egui::TextEdit::multiline(&mut self.r_note)
                     .desired_rows(2)
@@ -1266,18 +1573,22 @@ impl App {
             );
 
             if !self.r_error.is_empty() {
-                ui.add_space(6.0);
-                ui.label(RichText::new(self.r_error.as_str()).size(12.0).color(DANGER));
+                ui.add_space(6.0 * k);
+                ui.label(
+                    RichText::new(self.r_error.as_str())
+                        .size(12.0 * k)
+                        .color(DANGER),
+                );
             }
 
-            ui.add_space(16.0);
+            ui.add_space(16.0 * k);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, "Создать", BtnKind::Primary).clicked() {
+                    if button(ui, "Создать", BtnKind::Primary, k).clicked() {
                         create = true;
                     }
-                    ui.add_space(4.0);
-                    if button(ui, "Отмена", BtnKind::Ghost).clicked() {
+                    ui.add_space(4.0 * k);
+                    if button(ui, "Отмена", BtnKind::Ghost, k).clicked() {
                         close = true;
                     }
                 });
@@ -1337,34 +1648,39 @@ impl App {
 
         let mut close = false;
         let mut delete = false;
+        let k = self.settings.dialog_scale;
 
-        dialog(ctx, "reminder_view", 450.0, |ui| {
-            if dialog_header(ui, "НАПОМИНАНИЕ", &r.title) {
+        dialog(ctx, "reminder_view", 450.0, k, |ui| {
+            if dialog_header(ui, "НАПОМИНАНИЕ", &r.title, k) {
                 close = true;
             }
 
             Frame::new()
                 .fill(CARD)
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(14, 11))
+                .corner_radius(CornerRadius::same((10.0 * k) as u8))
+                .inner_margin(Margin::symmetric((14.0 * k) as i8, (11.0 * k) as i8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(fmt_full(&r.when)).size(14.0).color(TEXT));
-                    ui.add_space(2.0);
-                    ui.label(RichText::new(status.as_str()).size(11.0).color(MUTED));
+                    ui.label(
+                        RichText::new(fmt_full(&r.when))
+                            .size(14.0 * k)
+                            .color(TEXT),
+                    );
+                    ui.add_space(2.0 * k);
+                    ui.label(RichText::new(status.as_str()).size(11.0 * k).color(MUTED));
                 });
 
             if !r.note.trim().is_empty() {
-                ui.add_space(8.0);
-                note_box(ui, r.note.trim());
+                ui.add_space(8.0 * k);
+                note_box(ui, r.note.trim(), k);
             }
 
-            ui.add_space(16.0);
+            ui.add_space(16.0 * k);
             ui.horizontal(|ui| {
-                if button(ui, "Удалить", BtnKind::Danger).clicked() {
+                if button(ui, "Удалить", BtnKind::Danger, k).clicked() {
                     delete = true;
                 }
-                if button(ui, "Закрыть", BtnKind::Ghost).clicked() {
+                if button(ui, "Закрыть", BtnKind::Ghost, k).clicked() {
                     close = true;
                 }
             });
@@ -1384,114 +1700,238 @@ impl App {
 
     fn settings_dialog(&mut self, ctx: &egui::Context) {
         let mut close = false;
+        let mut changed = false;
+        let k = self.settings.dialog_scale;
         let path = data_path().display().to_string();
 
-        dialog(ctx, "settings", 460.0, |ui| {
-            if dialog_header(ui, "ПРОГРАММА", "Настройки") {
+        dialog(ctx, "settings", 460.0, k, |ui| {
+            if dialog_header(ui, "ПРОГРАММА", "Настройки", k) {
                 close = true;
             }
 
-            caption(ui, "УВЕДОМЛЕНИЯ");
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "Напоминания приходят, пока LUMORA запущена. Окно можно свернуть — \
-                     проверка продолжится в фоне.",
+            let max_h = ui.ctx().screen_rect().height() * 0.72;
+            ScrollArea::vertical()
+                .id_salt("lumora_settings_scroll")
+                .scroll_bar_visibility(
+                    egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible,
                 )
-                .size(12.0)
-                .color(MUTED),
-            );
-            ui.add_space(6.0);
-            if button(ui, "Проверить уведомление", BtnKind::Ghost).clicked() {
-                send_notification(APP_NAME, "Уведомления работают.");
-                self.settings_msg = "Уведомление отправлено.".to_string();
-            }
-
-            ui.add_space(16.0);
-            caption(ui, "АВТОЗАПУСК");
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("Запускать LUMORA свёрнутой при входе в Windows.")
-                    .size(12.0)
-                    .color(MUTED),
-            );
-            ui.add_space(6.0);
-            if button(
-                ui,
-                if self.autostart {
-                    "Выключить автозапуск"
-                } else {
-                    "Включить автозапуск"
-                },
-                BtnKind::Ghost,
-            )
-            .clicked()
-            {
-                let want = !self.autostart;
-                if set_autostart(want) {
-                    self.autostart = want;
-                    self.settings_msg = if want {
-                        "Автозапуск включён.".to_string()
-                    } else {
-                        "Автозапуск выключен.".to_string()
-                    };
-                } else {
-                    self.settings_msg = "Не удалось изменить автозапуск.".to_string();
-                }
-            }
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(if self.autostart {
-                    "Сейчас: включён"
-                } else {
-                    "Сейчас: выключен"
-                })
-                .size(10.5)
-                .color(FAINT),
-            );
-
-            ui.add_space(16.0);
-            caption(ui, "ФАЙЛ ДАННЫХ");
-            ui.add_space(4.0);
-            Frame::new()
-                .fill(CARD)
-                .corner_radius(CornerRadius::same(9))
-                .inner_margin(Margin::symmetric(12, 10))
+                .max_height(max_h)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.add(
-                        egui::Label::new(RichText::new(path.as_str()).size(11.0).color(MUTED))
-                            .selectable(true),
+
+                    caption(ui, "МАСШТАБ ПРИЛОЖЕНИЯ", k);
+                    ui.add_space(4.0 * k);
+                    ui.horizontal_wrapped(|ui| {
+                        for pct in [80, 90, 100, 110, 120, 130] {
+                            let label = format!("{pct}%");
+                            let selected =
+                                (self.settings.ui_scale * 100.0).round() as i32 == pct;
+                            if chip(ui, &label, selected, k).clicked() {
+                                self.settings.ui_scale = pct as f32 / 100.0;
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0 * k);
+                    ui.label(
+                        RichText::new("Размер интерфейса и шрифтов.")
+                            .size(10.5 * k)
+                            .color(FAINT),
+                    );
+
+                    ui.add_space(14.0 * k);
+                    caption(ui, "ОКНА ДОБАВЛЕНИЯ", k);
+                    ui.add_space(4.0 * k);
+                    ui.horizontal_wrapped(|ui| {
+                        for pct in [100, 110, 120, 130, 140, 150] {
+                            let label = format!("{pct}%");
+                            let selected =
+                                (self.settings.dialog_scale * 100.0).round() as i32 == pct;
+                            if chip(ui, &label, selected, k).clicked() {
+                                self.settings.dialog_scale = pct as f32 / 100.0;
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0 * k);
+                    ui.label(
+                        RichText::new("Размер окон создания и подробностей.")
+                            .size(10.5 * k)
+                            .color(FAINT),
+                    );
+
+                    ui.add_space(18.0 * k);
+                    caption(ui, "НАЗВАНИЕ", k);
+                    ui.add_space(4.0 * k);
+                    let (preview, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), 44.0 * k),
+                        Sense::hover(),
+                    );
+                    let phase = ui.input(|i| i.time) as f32 * 0.11;
+                    paint_gradient_word(
+                        ui.painter(),
+                        preview.center(),
+                        APP_NAME,
+                        24.0 * k,
+                        5.0 * k,
+                        rgb(self.settings.title_from),
+                        rgb(self.settings.title_to),
+                        phase,
+                    );
+                    ui.add_space(6.0 * k);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .color_edit_button_srgb(&mut self.settings.title_from)
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.label(RichText::new("Начало").size(11.0 * k).color(MUTED));
+                        ui.add_space(14.0 * k);
+                        if ui
+                            .color_edit_button_srgb(&mut self.settings.title_to)
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.label(RichText::new("Конец").size(11.0 * k).color(MUTED));
+                    });
+                    ui.add_space(4.0 * k);
+                    if button(ui, "Сбросить цвета", BtnKind::Ghost, k).clicked() {
+                        self.settings.title_from = default_title_from();
+                        self.settings.title_to = default_title_to();
+                        changed = true;
+                    }
+
+                    ui.add_space(18.0 * k);
+                    caption(ui, "УВЕДОМЛЕНИЯ", k);
+                    ui.add_space(4.0 * k);
+                    ui.label(
+                        RichText::new(
+                            "Напоминания приходят, пока LUMORA запущена. Окно можно свернуть — \
+                             проверка продолжится в фоне.",
+                        )
+                        .size(12.0 * k)
+                        .color(MUTED),
+                    );
+                    ui.add_space(6.0 * k);
+                    if button(ui, "Проверить уведомление", BtnKind::Ghost, k).clicked() {
+                        send_notification(APP_NAME, "Уведомления работают.");
+                        self.settings_msg = "Уведомление отправлено.".to_string();
+                    }
+
+                    ui.add_space(18.0 * k);
+                    caption(ui, "АВТОЗАПУСК", k);
+                    ui.add_space(4.0 * k);
+                    ui.label(
+                        RichText::new("Запускать LUMORA свёрнутой при входе в Windows.")
+                            .size(12.0 * k)
+                            .color(MUTED),
+                    );
+                    ui.add_space(6.0 * k);
+                    if button(
+                        ui,
+                        if self.autostart {
+                            "Выключить автозапуск"
+                        } else {
+                            "Включить автозапуск"
+                        },
+                        BtnKind::Ghost,
+                        k,
+                    )
+                    .clicked()
+                    {
+                        let want = !self.autostart;
+                        if set_autostart(want) {
+                            self.autostart = want;
+                            self.settings_msg = if want {
+                                "Автозапуск включён.".to_string()
+                            } else {
+                                "Автозапуск выключен.".to_string()
+                            };
+                        } else {
+                            self.settings_msg =
+                                "Не удалось изменить автозапуск.".to_string();
+                        }
+                    }
+                    ui.add_space(4.0 * k);
+                    ui.label(
+                        RichText::new(if self.autostart {
+                            "Сейчас: включён"
+                        } else {
+                            "Сейчас: выключен"
+                        })
+                        .size(10.5 * k)
+                        .color(FAINT),
+                    );
+
+                    ui.add_space(18.0 * k);
+                    caption(ui, "ФАЙЛ ДАННЫХ", k);
+                    ui.add_space(4.0 * k);
+                    Frame::new()
+                        .fill(CARD)
+                        .corner_radius(CornerRadius::same((9.0 * k) as u8))
+                        .inner_margin(Margin::symmetric(
+                            (12.0 * k) as i8,
+                            (10.0 * k) as i8,
+                        ))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(path.as_str())
+                                        .size(11.0 * k)
+                                        .color(MUTED),
+                                )
+                                .selectable(true),
+                            );
+                        });
+                    ui.add_space(4.0 * k);
+                    ui.label(
+                        RichText::new(
+                            "Прикреплённые файлы лежат в папке lumora-files рядом с базой данных.",
+                        )
+                        .size(10.5 * k)
+                        .color(FAINT),
+                    );
+                    ui.add_space(6.0 * k);
+                    ui.horizontal(|ui| {
+                        if button(ui, "Открыть папку", BtnKind::Ghost, k).clicked() {
+                            if let Some(dir) = data_path().parent() {
+                                let _ =
+                                    std::process::Command::new("explorer").arg(dir).spawn();
+                            }
+                        }
+                        if button(ui, "Скопировать путь", BtnKind::Ghost, k).clicked() {
+                            ui.ctx().copy_text(path.clone());
+                            self.settings_msg = "Путь скопирован.".to_string();
+                        }
+                    });
+
+                    if !self.settings_msg.is_empty() {
+                        ui.add_space(10.0 * k);
+                        ui.label(
+                            RichText::new(self.settings_msg.as_str())
+                                .size(11.0 * k)
+                                .color(MUTED),
+                        );
+                    }
+
+                    ui.add_space(18.0 * k);
+                    p_line(ui);
+                    ui.add_space(10.0 * k);
+                    ui.label(
+                        RichText::new(format!("{APP_NAME} {APP_VERSION}"))
+                            .size(11.0 * k)
+                            .color(FAINT),
                     );
                 });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if button(ui, "Открыть папку", BtnKind::Ghost).clicked() {
-                    if let Some(dir) = data_path().parent() {
-                        let _ = std::process::Command::new("explorer").arg(dir).spawn();
-                    }
-                }
-                if button(ui, "Скопировать путь", BtnKind::Ghost).clicked() {
-                    ui.ctx().copy_text(path.clone());
-                    self.settings_msg = "Путь скопирован.".to_string();
-                }
-            });
-
-            if !self.settings_msg.is_empty() {
-                ui.add_space(10.0);
-                ui.label(RichText::new(self.settings_msg.as_str()).size(11.0).color(MUTED));
-            }
-
-            ui.add_space(16.0);
-            p_line(ui);
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(format!("{APP_NAME} {APP_VERSION}"))
-                    .size(11.0)
-                    .color(FAINT),
-            );
         });
 
+        if changed {
+            self.save_settings();
+        }
         if close {
             self.overlay = Overlay::None;
         }
@@ -1557,7 +1997,7 @@ fn window_button(ui: &mut egui::Ui, p: &egui::Painter, center: Pos2, kind: u8) -
 
 // ───────────────────────── Плитки и заголовки колонок ─────────────────────────
 
-fn column_header(ui: &mut egui::Ui, title: &str, count: usize, salt: &str) -> bool {
+fn column_header(ui: &mut egui::Ui, title: &str, count: usize) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
     let p = ui.painter().clone();
@@ -1580,28 +2020,7 @@ fn column_header(ui: &mut egui::Ui, title: &str, count: usize, salt: &str) -> bo
         FontId::proportional(10.0),
         FAINT,
     );
-
-    let btn = Rect::from_center_size(
-        pos2(rect.right() - 15.0, rect.center().y),
-        Vec2::splat(30.0),
-    );
-    let resp = ui.interact(btn, ui.id().with(("column_add", salt)), Sense::click());
-    if resp.hovered() {
-        p.rect_filled(btn, CornerRadius::same(8), CARD_HOVER);
-    }
-    let c = btn.center();
-    let col = if resp.hovered() { TEXT } else { MUTED };
-    p.line_segment(
-        [c + vec2(-6.0, 0.0), c + vec2(6.0, 0.0)],
-        Stroke::new(1.4_f32, col),
-    );
-    p.line_segment(
-        [c + vec2(0.0, -6.0), c + vec2(0.0, 6.0)],
-        Stroke::new(1.4_f32, col),
-    );
-
     ui.add_space(8.0);
-    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 fn add_tile(ui: &mut egui::Ui) -> egui::Response {
@@ -1629,6 +2048,101 @@ fn add_tile(ui: &mut egui::Ui) -> egui::Response {
         Stroke::new(1.6_f32, col),
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn attachment_row(ui: &mut egui::Ui, a: &Attachment, k: f32) -> (bool, bool) {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 50.0 * k), Sense::click());
+    let hover = resp.hovered();
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        CornerRadius::same((10.0 * k) as u8),
+        if hover { BORDER_HOVER } else { BORDER },
+    );
+    p.rect_filled(
+        rect.shrink(1.0),
+        CornerRadius::same((9.0 * k) as u8),
+        if hover { CARD_HOVER } else { CARD },
+    );
+
+    let icon = Rect::from_center_size(
+        pos2(rect.left() + 24.0 * k, rect.center().y),
+        Vec2::splat(28.0 * k),
+    );
+    p.rect_filled(icon, CornerRadius::same((7.0 * k) as u8), FIELD);
+    let (short, full) = attachment_kind(&a.name);
+    p.text(
+        icon.center(),
+        Align2::CENTER_CENTER,
+        short,
+        FontId::proportional(8.5 * k),
+        FAINT,
+    );
+
+    let text_left = rect.left() + 44.0 * k;
+    let text_right = (rect.right() - 46.0 * k).max(text_left + 10.0);
+    let clip = Rect::from_min_max(
+        pos2(text_left, rect.top()),
+        pos2(text_right, rect.bottom()),
+    );
+    p.with_clip_rect(clip).text(
+        pos2(text_left, rect.top() + 19.0 * k),
+        Align2::LEFT_CENTER,
+        &a.name,
+        FontId::proportional(12.0 * k),
+        TEXT,
+    );
+    p.with_clip_rect(clip).text(
+        pos2(text_left, rect.top() + 35.0 * k),
+        Align2::LEFT_CENTER,
+        full,
+        FontId::proportional(9.5 * k),
+        MUTED,
+    );
+
+    let del_rect = Rect::from_center_size(
+        pos2(rect.right() - 17.0 * k, rect.center().y),
+        Vec2::splat(26.0 * k),
+    );
+    let del = ui.interact(
+        del_rect,
+        ui.id().with(("delete_attachment", &a.file)),
+        Sense::click(),
+    );
+    if del.hovered() {
+        p.rect_filled(
+            del_rect,
+            CornerRadius::same((7.0 * k) as u8),
+            Color32::from_rgb(42, 22, 24),
+        );
+    }
+    let c = del_rect.center();
+    let col = if del.hovered() { DANGER } else { FAINT };
+    p.line_segment(
+        [
+            c + vec2(-4.0 * k, -4.0 * k),
+            c + vec2(4.0 * k, 4.0 * k),
+        ],
+        Stroke::new(1.3_f32, col),
+    );
+    p.line_segment(
+        [
+            c + vec2(4.0 * k, -4.0 * k),
+            c + vec2(-4.0 * k, 4.0 * k),
+        ],
+        Stroke::new(1.3_f32, col),
+    );
+
+    p.text(
+        pos2(rect.right() - 38.0 * k, rect.center().y),
+        Align2::RIGHT_CENTER,
+        "открыть",
+        FontId::proportional(9.0 * k),
+        FAINT,
+    );
+
+    (resp.clicked() && !del.hovered(), del.clicked())
 }
 
 fn data_card(ui: &mut egui::Ui, title: &str) -> egui::Response {
@@ -1695,43 +2209,49 @@ fn reminder_card(ui: &mut egui::Ui, r: &Reminder) -> egui::Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-fn choice_row(ui: &mut egui::Ui, title: &str, sub: &str) -> bool {
+fn choice_row(ui: &mut egui::Ui, title: &str, sub: &str, k: f32) -> bool {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 64.0 * k), Sense::click());
     let hover = resp.hovered();
     let p = ui.painter();
     p.rect_filled(
         rect,
-        CornerRadius::same(11),
+        CornerRadius::same((11.0 * k) as u8),
         if hover { BORDER_HOVER } else { BORDER },
     );
     p.rect_filled(
-        rect.shrink(1.0),
-        CornerRadius::same(10),
+        rect.shrink(1.0 * k),
+        CornerRadius::same((10.0 * k) as u8),
         if hover { CARD_HOVER } else { CARD },
     );
     p.text(
-        pos2(rect.left() + 16.0, rect.top() + 23.0),
+        pos2(rect.left() + 16.0 * k, rect.top() + 23.0 * k),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(14.5),
+        FontId::proportional(14.5 * k),
         TEXT,
     );
     p.text(
-        pos2(rect.left() + 16.0, rect.top() + 44.0),
+        pos2(rect.left() + 16.0 * k, rect.top() + 44.0 * k),
         Align2::LEFT_CENTER,
         sub,
-        FontId::proportional(11.0),
+        FontId::proportional(11.0 * k),
         MUTED,
     );
-    let c = pos2(rect.right() - 20.0, rect.center().y);
+    let c = pos2(rect.right() - 20.0 * k, rect.center().y);
     let col = if hover { TEXT } else { FAINT };
     p.line_segment(
-        [pos2(c.x - 3.0, c.y - 5.0), pos2(c.x + 2.0, c.y)],
+        [
+            pos2(c.x - 3.0 * k, c.y - 5.0 * k),
+            pos2(c.x + 2.0 * k, c.y),
+        ],
         Stroke::new(1.4_f32, col),
     );
     p.line_segment(
-        [pos2(c.x + 2.0, c.y), pos2(c.x - 3.0, c.y + 5.0)],
+        [
+            pos2(c.x + 2.0 * k, c.y),
+            pos2(c.x - 3.0 * k, c.y + 5.0 * k),
+        ],
         Stroke::new(1.4_f32, col),
     );
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -1741,8 +2261,18 @@ fn choice_row(ui: &mut egui::Ui, title: &str, sub: &str) -> bool {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Обновляем окно раз в секунду, чтобы шли обратные отсчёты.
-        ctx.request_repaint_after(Duration::from_secs(1));
+        let zoom = self.settings.ui_scale;
+        if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+            ctx.set_zoom_factor(zoom);
+        }
+
+        // Пока окно активно — плавно переливаем градиент названия.
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        ctx.request_repaint_after(if focused {
+            Duration::from_millis(45)
+        } else {
+            Duration::from_secs(1)
+        });
 
         if self.start_minimized {
             self.start_minimized = false;
@@ -1807,8 +2337,8 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 780.0])
-            .with_min_inner_size([900.0, 600.0])
+            .with_inner_size([1280.0, 860.0])
+            .with_min_inner_size([960.0, 640.0])
             .with_decorations(false)
             .with_title(APP_NAME),
         ..Default::default()

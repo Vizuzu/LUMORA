@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 const APP_NAME: &str = "LUMORA";
-const APP_VERSION: &str = "1.4.0";
+const APP_VERSION: &str = "1.4.1";
 
 // ───────────────────────── Цвета ─────────────────────────
 

@@ -2,7 +2,7 @@
 
 Минималистичное личное пространство для важных данных и напоминаний.
 
-![version](https://img.shields.io/badge/version-1.4.0-white)
+![version](https://img.shields.io/badge/version-1.4.1-white)
 ![platform](https://img.shields.io/badge/platform-Windows-000000)
 
 ## Что умеет
@@ -74,9 +74,9 @@ cargo build --release
 2. Запустите:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\release.ps1 1.4.0
+powershell -ExecutionPolicy Bypass -File .\release.ps1 1.4.1
 ```
 
-Скрипт закоммитит изменения, отправит их в `main`, поставит тег `v1.4.0`
+Скрипт закоммитит изменения, отправит их в `main`, поставит тег `v1.4.1`
 и отправит его на GitHub. GitHub Actions соберёт `lumora.exe`
 и приложит файл к релизу.

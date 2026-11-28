@@ -12,13 +12,13 @@ use eframe::egui::{
 };
 use notify_rust::Notification;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 const APP_NAME: &str = "LUMORA";
-const APP_VERSION: &str = "1.3.0";
+const APP_VERSION: &str = "1.3.1";
 
 // ───────────────────────── Цвета ─────────────────────────
 
@@ -86,6 +86,14 @@ struct Settings {
     title_from: [u8; 3],
     #[serde(default = "default_title_to")]
     title_to: [u8; 3],
+    #[serde(default)]
+    bg_gradient: bool,
+    #[serde(default = "default_bg_from")]
+    bg_from: [u8; 3],
+    #[serde(default = "default_bg_to")]
+    bg_to: [u8; 3],
+    #[serde(default)]
+    minimal: bool,
 }
 
 fn default_ui_scale() -> f32 {
@@ -104,6 +112,14 @@ fn default_title_to() -> [u8; 3] {
     [139, 124, 255]
 }
 
+fn default_bg_from() -> [u8; 3] {
+    [7, 7, 9]
+}
+
+fn default_bg_to() -> [u8; 3] {
+    [23, 18, 40]
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -111,6 +127,10 @@ impl Default for Settings {
             dialog_scale: default_dialog_scale(),
             title_from: default_title_from(),
             title_to: default_title_to(),
+            bg_gradient: false,
+            bg_from: default_bg_from(),
+            bg_to: default_bg_to(),
+            minimal: false,
         }
     }
 }
@@ -221,8 +241,7 @@ fn save(shared: &mut Shared) {
     }
 }
 
-fn attachment_kind(name: &str) -> (&'static str, &'static str) {
-    let ext = Path::new(name)
+fn attachment_kind(name: &str) -> (&'static str, &'static str) {    let ext = Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
@@ -239,6 +258,10 @@ fn attachment_kind(name: &str) -> (&'static str, &'static str) {
         "zip" | "rar" | "7z" => ("ZIP", "Архив"),
         _ => ("FILE", "Файл"),
     }
+}
+
+fn is_image(name: &str) -> bool {
+    attachment_kind(name).0 == "IMG"
 }
 
 fn safe_file_name(original: &str) -> String {
@@ -568,9 +591,9 @@ fn setup_style(ctx: &egui::Context) {
     v.widgets.inactive.corner_radius = r;
     v.widgets.hovered.corner_radius = r;
     v.widgets.active.corner_radius = r;
-    v.widgets.inactive.bg_fill = FIELD;
-    v.widgets.hovered.bg_fill = CARD_HOVER;
-    v.widgets.active.bg_fill = CARD_HOVER;
+    v.widgets.inactive.bg_fill = Color32::from_rgb(58, 58, 68);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(88, 88, 100);
+    v.widgets.active.bg_fill = Color32::from_rgb(112, 112, 126);
     v.widgets.inactive.weak_bg_fill = FIELD;
     v.widgets.hovered.weak_bg_fill = CARD_HOVER;
     v.widgets.active.weak_bg_fill = CARD_HOVER;
@@ -589,11 +612,39 @@ fn setup_style(ctx: &egui::Context) {
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
-    Color32::from_rgb(
-        (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t).round() as u8,
-        (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t).round() as u8,
-        (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t).round() as u8,
+    let lerp = |x: u8, y: u8| ((x as f32) + ((y as f32) - (x as f32)) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        lerp(a.r(), b.r()),
+        lerp(a.g(), b.g()),
+        lerp(a.b(), b.b()),
+        lerp(a.a(), b.a()),
     )
+}
+
+fn bg_gradient_active(settings: &Settings) -> bool {
+    settings.bg_gradient && !settings.minimal
+}
+
+fn paint_background(ctx: &egui::Context, settings: &Settings) {
+    if !bg_gradient_active(settings) {
+        return;
+    }
+    let rect = ctx.screen_rect();
+    let time = ctx.input(|i| i.time);
+    let wave = (0.5 + 0.5 * (time * 0.16).sin() as f32) * 0.16;
+    let from = rgb(settings.bg_from);
+    let to = rgb(settings.bg_to);
+    let a = lerp_color(from, to, wave);
+    let b = lerp_color(to, from, wave * 0.6);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), a);
+    mesh.colored_vertex(rect.right_top(), lerp_color(a, b, 0.35));
+    mesh.colored_vertex(rect.right_bottom(), b);
+    mesh.colored_vertex(rect.left_bottom(), lerp_color(a, b, 0.65));
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ctx.layer_painter(egui::LayerId::background())
+        .add(egui::Shape::mesh(mesh));
 }
 
 fn paint_gradient_word(
@@ -666,12 +717,18 @@ fn dialog_header(ui: &mut egui::Ui, caption: &str, title: &str, k: f32) -> bool 
         pos2(rect.right() - 12.0 * k, rect.top() + 14.0 * k),
         Vec2::splat(28.0 * k),
     );
-    let resp = ui.interact(btn, ui.id().with(("dialog_close", caption)), Sense::click());
-    if resp.hovered() {
-        p.rect_filled(btn, CornerRadius::same((8.0 * k) as u8), CARD_HOVER);
-    }
+    let close_id = ui.id().with(("dialog_close", caption));
+    let resp = ui.interact(btn, close_id, Sense::click());
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(close_id, resp.hovered(), 0.13);
+    p.rect_filled(
+        btn,
+        CornerRadius::same((8.0 * k) as u8),
+        lerp_color(Color32::TRANSPARENT, CARD_HOVER, t),
+    );
     let c = btn.center();
-    let col = if resp.hovered() { TEXT } else { MUTED };
+    let col = lerp_color(MUTED, TEXT, t);
     p.line_segment(
         [c + vec2(-4.0 * k, -4.0 * k), c + vec2(4.0 * k, 4.0 * k)],
         Stroke::new(1.3_f32, col),
@@ -689,6 +746,7 @@ fn dialog(
     id: &str,
     width: f32,
     k: f32,
+    anim: f32,
     add: impl FnOnce(&mut egui::Ui),
 ) {
     egui::Window::new(id)
@@ -696,7 +754,10 @@ fn dialog(
         .title_bar(false)
         .resizable(false)
         .collapsible(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .anchor(
+            Align2::CENTER_CENTER,
+            vec2(0.0, (1.0 - anim) * 12.0),
+        )
         .min_width(width * k)
         .max_width(width * k)
         .frame(
@@ -730,23 +791,21 @@ fn button(ui: &mut egui::Ui, text: &str, kind: BtnKind, k: f32) -> egui::Respons
     let font = FontId::proportional(13.0 * k);
     let w = (text_width(ui, text, 13.0 * k) + 34.0 * k).max(74.0 * k);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0 * k), Sense::click());
-    let hover = resp.hovered();
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.13);
     let p = ui.painter();
     let (fill, col) = match kind {
         BtnKind::Primary => (
-            if hover { Color32::WHITE } else { ACCENT },
+            lerp_color(ACCENT, Color32::WHITE, t),
             Color32::from_rgb(10, 10, 12),
         ),
         BtnKind::Ghost => (
-            if hover { CARD_HOVER } else { PANEL },
-            if hover { TEXT } else { MUTED },
+            lerp_color(PANEL, CARD_HOVER, t),
+            lerp_color(MUTED, TEXT, t),
         ),
         BtnKind::Danger => (
-            if hover {
-                Color32::from_rgb(42, 22, 24)
-            } else {
-                PANEL
-            },
+            lerp_color(PANEL, Color32::from_rgb(42, 22, 24), t),
             DANGER,
         ),
     };
@@ -758,7 +817,7 @@ fn button(ui: &mut egui::Ui, text: &str, kind: BtnKind, k: f32) -> egui::Respons
             p.rect_filled(
                 rect,
                 CornerRadius::same((9.0 * k) as u8),
-                if hover { BORDER_HOVER } else { BORDER },
+                lerp_color(BORDER, BORDER_HOVER, t),
             );
             p.rect_filled(
                 rect.shrink(1.0 * k),
@@ -774,14 +833,20 @@ fn button(ui: &mut egui::Ui, text: &str, kind: BtnKind, k: f32) -> egui::Respons
 fn chip(ui: &mut egui::Ui, text: &str, selected: bool, k: f32) -> egui::Response {
     let w = text_width(ui, text, 11.0 * k) + 24.0 * k;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 27.0 * k), Sense::click());
+    let hover_t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.13);
+    let select_t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("selected"), selected, 0.18);
+    let base = lerp_color(FIELD, CARD_HOVER, hover_t);
+    let fill = lerp_color(base, ACCENT, select_t);
+    let col = lerp_color(
+        lerp_color(MUTED, TEXT, hover_t),
+        Color32::from_rgb(10, 10, 12),
+        select_t,
+    );
     let p = ui.painter();
-    let (fill, col) = if selected {
-        (ACCENT, Color32::from_rgb(10, 10, 12))
-    } else if resp.hovered() {
-        (CARD_HOVER, TEXT)
-    } else {
-        (FIELD, MUTED)
-    };
     p.rect_filled(rect, CornerRadius::same((14.0 * k) as u8), fill);
     p.text(
         rect.center(),
@@ -800,8 +865,13 @@ fn caption(ui: &mut egui::Ui, text: &str, k: f32) {
 fn check_row(ui: &mut egui::Ui, checked: &mut bool, text: &str, k: f32) -> egui::Response {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0 * k), Sense::click());
+    let hover_t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.13);
+    let check_t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("checked"), *checked, 0.14);
     let p = ui.painter();
-    let hover = resp.hovered();
     let box_rect = Rect::from_center_size(
         pos2(rect.left() + 8.0 * k, rect.center().y),
         Vec2::splat(15.0 * k),
@@ -809,42 +879,40 @@ fn check_row(ui: &mut egui::Ui, checked: &mut bool, text: &str, k: f32) -> egui:
     p.rect_filled(
         box_rect,
         CornerRadius::same((4.0 * k) as u8),
-        if hover { BORDER_HOVER } else { BORDER },
+        lerp_color(BORDER, BORDER_HOVER, hover_t),
     );
     p.rect_filled(
         box_rect.shrink(1.0 * k),
         CornerRadius::same((3.0 * k) as u8),
-        if *checked {
-            ACCENT
-        } else if hover {
-            CARD_HOVER
-        } else {
-            FIELD
-        },
+        lerp_color(FIELD, ACCENT, check_t),
     );
-    if *checked {
-        let c = box_rect.center();
-        p.line_segment(
-            [
-                pos2(c.x - 3.0 * k, c.y),
-                pos2(c.x - 0.8 * k, c.y + 2.4 * k),
-            ],
-            Stroke::new(1.5_f32, BG),
-        );
-        p.line_segment(
-            [
-                pos2(c.x - 0.8 * k, c.y + 2.4 * k),
-                pos2(c.x + 3.6 * k, c.y - 2.6 * k),
-            ],
-            Stroke::new(1.5_f32, BG),
-        );
-    }
+    let c = box_rect.center();
+    let check_col = Color32::from_rgba_unmultiplied(
+        BG.r(),
+        BG.g(),
+        BG.b(),
+        (check_t * 255.0).round() as u8,
+    );
+    p.line_segment(
+        [
+            pos2(c.x - 3.0 * k, c.y),
+            pos2(c.x - 0.8 * k, c.y + 2.4 * k),
+        ],
+        Stroke::new(1.5_f32, check_col),
+    );
+    p.line_segment(
+        [
+            pos2(c.x - 0.8 * k, c.y + 2.4 * k),
+            pos2(c.x + 3.6 * k, c.y - 2.6 * k),
+        ],
+        Stroke::new(1.5_f32, check_col),
+    );
     p.text(
         pos2(rect.left() + 25.0 * k, rect.center().y),
         Align2::LEFT_CENTER,
         text,
         FontId::proportional(12.0 * k),
-        if hover { TEXT } else { MUTED },
+        lerp_color(MUTED, TEXT, hover_t),
     );
     if resp.clicked() {
         *checked = !*checked;
@@ -898,6 +966,10 @@ struct App {
     autostart: bool,
     settings: Settings,
     settings_msg: String,
+    preview_cache: HashMap<String, Option<egui::TextureHandle>>,
+    dialog_start: f64,
+    dialog_anim: f32,
+    prev_overlay: Overlay,
 }
 
 fn default_when() -> String {
@@ -930,7 +1002,37 @@ impl App {
             autostart: autostart_enabled(),
             settings: load_settings(),
             settings_msg: String::new(),
+            preview_cache: HashMap::new(),
+            dialog_start: 0.0,
+            dialog_anim: 1.0,
+            prev_overlay: Overlay::None,
         }
+    }
+
+    fn ensure_preview(
+        &mut self,
+        ctx: &egui::Context,
+        file: &str,
+    ) -> Option<(egui::TextureId, Vec2)> {
+        if !self.preview_cache.contains_key(file) {
+            let loaded = (|| {
+                let path = attachments_dir().join(file);
+                let img = image::open(&path).ok()?.to_rgba8();
+                let thumb = image::imageops::thumbnail(&img, 360, 240);
+                let size = [thumb.width() as usize, thumb.height() as usize];
+                let color = egui::ColorImage::from_rgba_unmultiplied(size, thumb.as_raw());
+                Some(ctx.load_texture(
+                    format!("lumora-preview-{file}"),
+                    color,
+                    egui::TextureOptions::LINEAR,
+                ))
+            })();
+            self.preview_cache.insert(file.to_string(), loaded);
+        }
+        self.preview_cache
+            .get(file)
+            .and_then(|tex| tex.as_ref())
+            .map(|tex| (tex.id(), tex.size_vec2()))
     }
 
     fn save_settings(&self) {
@@ -968,6 +1070,7 @@ impl App {
             }
         }
         let _ = std::fs::remove_file(attachments_dir().join(file));
+        self.preview_cache.remove(file);
     }
 
     // ── шапка ──
@@ -979,7 +1082,15 @@ impl App {
 
         egui::TopBottomPanel::top("header")
             .exact_height(124.0)
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(40, 0)))
+            .frame(
+                Frame::new()
+                    .fill(if bg_gradient_active(&self.settings) {
+                        Color32::TRANSPARENT
+                    } else {
+                        BG
+                    })
+                    .inner_margin(Margin::symmetric(40, 0)),
+            )
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
                 let p = ui.painter().clone();
@@ -997,39 +1108,55 @@ impl App {
                 }
                 drag.on_hover_cursor(CursorIcon::Grab);
 
+                let (title_from, title_to) = if self.settings.minimal {
+                    (TEXT, TEXT)
+                } else {
+                    (rgb(self.settings.title_from), rgb(self.settings.title_to))
+                };
                 paint_gradient_word(
                     &p,
                     pos2(rect.center().x, rect.top() + 57.0),
                     APP_NAME,
                     38.5,
                     8.5,
-                    rgb(self.settings.title_from),
-                    rgb(self.settings.title_to),
+                    title_from,
+                    title_to,
                     phase,
                 );
 
-                p.text(
-                    pos2(rect.left(), rect.top() + 57.0),
-                    Align2::LEFT_CENTER,
-                    format!("v{APP_VERSION}"),
-                    FontId::proportional(10.0),
-                    FAINT,
-                );
+                if !self.settings.minimal {
+                    p.text(
+                        pos2(rect.left(), rect.top() + 57.0),
+                        Align2::LEFT_CENTER,
+                        format!("v{APP_VERSION}"),
+                        FontId::proportional(10.0),
+                        FAINT,
+                    );
+                }
 
                 let btn = Rect::from_center_size(
                     pos2(rect.right() - 160.0, rect.top() + 57.0),
                     vec2(96.0, 30.0),
                 );
                 let resp = ui.interact(btn, Id::new("open_settings"), Sense::click());
-                if resp.hovered() {
-                    p.rect_filled(btn, CornerRadius::same(15), CARD);
+                let t = ui.ctx().animate_bool_with_time(
+                    Id::new("open_settings"),
+                    resp.hovered(),
+                    0.13,
+                );
+                if t > 0.001 {
+                    p.rect_filled(
+                        btn,
+                        CornerRadius::same(15),
+                        lerp_color(Color32::TRANSPARENT, CARD, t),
+                    );
                 }
                 p.text(
                     btn.center(),
                     Align2::CENTER_CENTER,
                     "Настройки",
                     FontId::proportional(12.0),
-                    if resp.hovered() { TEXT } else { MUTED },
+                    lerp_color(MUTED, TEXT, t),
                 );
                 if resp.clicked() {
                     self.settings_msg.clear();
@@ -1073,7 +1200,7 @@ impl App {
 
     fn data_column(&mut self, ui: &mut egui::Ui, entries: &[Entry]) {
         column_header(ui, "ДАННЫЕ", entries.len());
-        if add_tile(ui).clicked() {
+        if add_tile(ui, "data").clicked() {
             self.overlay = Overlay::Add;
         }
         ui.add_space(10.0);
@@ -1094,7 +1221,7 @@ impl App {
                     ui.add_space(8.0);
                 }
                 for e in entries {
-                    if data_card(ui, &e.title).clicked() {
+                    if data_card(ui, e.id, &e.title).clicked() {
                         self.overlay_id = e.id;
                         self.overlay = Overlay::DataView;
                         self.copied = false;
@@ -1106,7 +1233,7 @@ impl App {
 
     fn reminder_column(&mut self, ui: &mut egui::Ui, reminders: &[Reminder]) {
         column_header(ui, "НАПОМИНАНИЯ", reminders.len());
-        if add_tile(ui).clicked() {
+        if add_tile(ui, "reminders").clicked() {
             self.overlay = Overlay::Add;
         }
         ui.add_space(10.0);
@@ -1123,7 +1250,7 @@ impl App {
                     ui.add_space(8.0);
                 }
                 for r in reminders {
-                    if reminder_card(ui, r).clicked() {
+                    if reminder_card(ui, r.id, r).clicked() {
                         self.overlay_id = r.id;
                         self.overlay = Overlay::ReminderView;
                     }
@@ -1238,7 +1365,7 @@ impl App {
     fn add_dialog(&mut self, ctx: &egui::Context) {
         let mut close = false;
         let k = self.settings.dialog_scale;
-        dialog(ctx, "add_choice", 400.0, k, |ui| {
+        dialog(ctx, "add_choice", 400.0, k, self.dialog_anim, |ui| {
             if dialog_header(ui, "ДОБАВИТЬ", "Что добавить?", k) {
                 close = true;
             }
@@ -1265,7 +1392,7 @@ impl App {
         let mut submit = false;
         let k = self.settings.dialog_scale;
 
-        dialog(ctx, "data_form", 440.0, k, |ui| {
+        dialog(ctx, "data_form", 440.0, k, self.dialog_anim, |ui| {
             if dialog_header(
                 ui,
                 "ДАННЫЕ",
@@ -1392,7 +1519,7 @@ impl App {
         let mut delete = false;
         let mut delete_file: Option<String> = None;
 
-        dialog(ctx, "data_view", 460.0, k, |ui| {
+        dialog(ctx, "data_view", 460.0, k, self.dialog_anim, |ui| {
             if dialog_header(ui, "ДАННЫЕ", &entry.title, k) {
                 close = true;
             }
@@ -1429,6 +1556,57 @@ impl App {
                         self.revealed.remove(&id);
                     }
                 }
+            }
+
+            let images: Vec<Attachment> = entry
+                .attachments
+                .iter()
+                .filter(|a| is_image(&a.name))
+                .cloned()
+                .collect();
+            if !images.is_empty() {
+                ui.add_space(14.0 * k);
+                caption(ui, "ФОТО", k);
+                ui.add_space(4.0 * k);
+                ScrollArea::horizontal()
+                    .id_salt("lumora_photo_previews")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for a in &images {
+                                if let Some((tex_id, size)) =
+                                    self.ensure_preview(ui.ctx(), &a.file)
+                                {
+                                    let max = vec2(220.0 * k, 150.0 * k);
+                                    let scale = (max.x / size.x)
+                                        .min(max.y / size.y)
+                                        .min(1.0);
+                                    let draw = size * scale;
+                                    Frame::new()
+                                        .fill(CARD)
+                                        .corner_radius(CornerRadius::same(
+                                            (10.0 * k) as u8,
+                                        ))
+                                        .inner_margin(Margin::same((6.0 * k) as i8))
+                                        .show(ui, |ui| {
+                                            let resp = ui.add(
+                                                egui::Image::new(
+                                                    egui::load::SizedTexture::new(
+                                                        tex_id, draw,
+                                                    ),
+                                                )
+                                                .sense(Sense::click()),
+                                            );
+                                            if resp.clicked() {
+                                                open_file(
+                                                    &attachments_dir().join(&a.file),
+                                                );
+                                            }
+                                        });
+                                    ui.add_space(8.0 * k);
+                                }
+                            }
+                        });
+                    });
             }
 
             ui.add_space(14.0 * k);
@@ -1496,7 +1674,8 @@ impl App {
                 save(&mut g);
             }
             for file in files {
-                let _ = std::fs::remove_file(attachments_dir().join(file));
+                let _ = std::fs::remove_file(attachments_dir().join(&file));
+                self.preview_cache.remove(&file);
             }
             self.revealed.remove(&id);
             self.overlay = Overlay::None;
@@ -1511,7 +1690,7 @@ impl App {
         let mut create = false;
         let k = self.settings.dialog_scale;
 
-        dialog(ctx, "reminder_form", 440.0, k, |ui| {
+        dialog(ctx, "reminder_form", 440.0, k, self.dialog_anim, |ui| {
             if dialog_header(ui, "НАПОМИНАНИЕ", "Новое напоминание", k) {
                 close = true;
             }
@@ -1650,7 +1829,7 @@ impl App {
         let mut delete = false;
         let k = self.settings.dialog_scale;
 
-        dialog(ctx, "reminder_view", 450.0, k, |ui| {
+        dialog(ctx, "reminder_view", 450.0, k, self.dialog_anim, |ui| {
             if dialog_header(ui, "НАПОМИНАНИЕ", &r.title, k) {
                 close = true;
             }
@@ -1704,7 +1883,7 @@ impl App {
         let k = self.settings.dialog_scale;
         let path = data_path().display().to_string();
 
-        dialog(ctx, "settings", 460.0, k, |ui| {
+        dialog(ctx, "settings", 460.0, k, self.dialog_anim, |ui| {
             if dialog_header(ui, "ПРОГРАММА", "Настройки", k) {
                 close = true;
             }
@@ -1716,10 +1895,27 @@ impl App {
                     egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible,
                 )
                 .max_height(max_h)
+                .min_scrolled_height(max_h)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
 
+                    caption(ui, "ВИД", k);
+                    ui.add_space(4.0 * k);
+                    if chip(ui, "Минималистичный вид", self.settings.minimal, k).clicked() {
+                        self.settings.minimal = !self.settings.minimal;
+                        changed = true;
+                    }
+                    ui.add_space(4.0 * k);
+                    ui.label(
+                        RichText::new(
+                            "Без градиентов и декора. Плавные анимации остаются.",
+                        )
+                        .size(10.5 * k)
+                        .color(FAINT),
+                    );
+
+                    ui.add_space(18.0 * k);
                     caption(ui, "МАСШТАБ ПРИЛОЖЕНИЯ", k);
                     ui.add_space(4.0 * k);
                     ui.horizontal_wrapped(|ui| {
@@ -1761,8 +1957,79 @@ impl App {
                             .color(FAINT),
                     );
 
-                    ui.add_space(18.0 * k);
-                    caption(ui, "НАЗВАНИЕ", k);
+                    if !self.settings.minimal {
+                        ui.add_space(18.0 * k);
+                        caption(ui, "ФОН", k);
+                        ui.add_space(4.0 * k);
+                        ui.horizontal(|ui| {
+                            if chip(
+                                ui,
+                                "Обычный",
+                                !self.settings.bg_gradient,
+                                k,
+                            )
+                            .clicked()
+                            {
+                                self.settings.bg_gradient = false;
+                                changed = true;
+                            }
+                            if chip(
+                                ui,
+                                "Градиент",
+                                self.settings.bg_gradient,
+                                k,
+                            )
+                            .clicked()
+                            {
+                                self.settings.bg_gradient = true;
+                                changed = true;
+                            }
+                        });
+                        if self.settings.bg_gradient {
+                            ui.add_space(6.0 * k);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .color_edit_button_srgb(&mut self.settings.bg_from)
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                ui.label(
+                                    RichText::new("Цвет 1")
+                                        .size(11.0 * k)
+                                        .color(MUTED),
+                                );
+                                ui.add_space(14.0 * k);
+                                if ui
+                                    .color_edit_button_srgb(&mut self.settings.bg_to)
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                ui.label(
+                                    RichText::new("Цвет 2")
+                                        .size(11.0 * k)
+                                        .color(MUTED),
+                                );
+                            });
+                            ui.add_space(4.0 * k);
+                            if button(ui, "Сбросить фон", BtnKind::Ghost, k).clicked() {
+                                self.settings.bg_from = default_bg_from();
+                                self.settings.bg_to = default_bg_to();
+                                changed = true;
+                            }
+                            ui.add_space(4.0 * k);
+                            ui.label(
+                                RichText::new(
+                                    "Плавно переливается на фоне приложения.",
+                                )
+                                .size(10.5 * k)
+                                .color(FAINT),
+                            );
+                        }
+
+                        ui.add_space(18.0 * k);
+                        caption(ui, "НАЗВАНИЕ", k);
                     ui.add_space(4.0 * k);
                     let (preview, _) = ui.allocate_exact_size(
                         vec2(ui.available_width(), 44.0 * k),
@@ -1802,6 +2069,7 @@ impl App {
                         self.settings.title_from = default_title_from();
                         self.settings.title_to = default_title_to();
                         changed = true;
+                    }
                     }
 
                     ui.add_space(18.0 * k);
@@ -1949,46 +2217,47 @@ fn p_line(ui: &mut egui::Ui) {
 
 fn window_button(ui: &mut egui::Ui, p: &egui::Painter, center: Pos2, kind: u8) -> bool {
     let rect = Rect::from_center_size(center, vec2(30.0, 28.0));
-    let resp = ui.interact(rect, Id::new(("window_button", kind)), Sense::click());
+    let id = Id::new(("window_button", kind));
+    let resp = ui.interact(rect, id, Sense::click());
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(id, resp.hovered(), 0.13);
     let is_close = kind == 2;
-    let hovered = resp.hovered();
-    if hovered {
-        p.rect_filled(
-            rect,
-            CornerRadius::same(7),
-            if is_close {
-                Color32::from_rgb(196, 43, 28)
-            } else {
-                CARD_HOVER
-            },
-        );
-    }
-    let col = if hovered { Color32::WHITE } else { MUTED };
+    p.rect_filled(
+        rect,
+        CornerRadius::same(7),
+        if is_close {
+            lerp_color(Color32::TRANSPARENT, Color32::from_rgb(196, 43, 28), t)
+        } else {
+            lerp_color(Color32::TRANSPARENT, CARD_HOVER, t)
+        },
+    );
+    let col = if is_close {
+        lerp_color(MUTED, Color32::WHITE, t)
+    } else {
+        lerp_color(MUTED, TEXT, t)
+    };
     let c = rect.center();
+    let stroke = Stroke::new(1.2_f32, col);
     match kind {
         0 => {
-            p.line_segment(
-                [c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)],
-                Stroke::new(1.2_f32, col),
-            );
+            p.line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], stroke);
         }
         1 => {
             let r = Rect::from_center_size(c, Vec2::splat(9.0));
-            p.rect_filled(r, CornerRadius::same(0), col);
-            p.rect_filled(
-                r.shrink(1.2),
-                CornerRadius::same(0),
-                if hovered { CARD_HOVER } else { BG },
-            );
+            p.line_segment([r.left_top(), r.right_top()], stroke);
+            p.line_segment([r.right_top(), r.right_bottom()], stroke);
+            p.line_segment([r.right_bottom(), r.left_bottom()], stroke);
+            p.line_segment([r.left_bottom(), r.left_top()], stroke);
         }
         _ => {
             p.line_segment(
                 [c + vec2(-4.5, -4.5), c + vec2(4.5, 4.5)],
-                Stroke::new(1.2_f32, col),
+                stroke,
             );
             p.line_segment(
                 [c + vec2(4.5, -4.5), c + vec2(-4.5, 4.5)],
-                Stroke::new(1.2_f32, col),
+                stroke,
             );
         }
     }
@@ -2023,22 +2292,24 @@ fn column_header(ui: &mut egui::Ui, title: &str, count: usize) {
     ui.add_space(8.0);
 }
 
-fn add_tile(ui: &mut egui::Ui) -> egui::Response {
+fn add_tile(ui: &mut egui::Ui, salt: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(58.0), Sense::click());
-    let hover = resp.hovered();
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(Id::new(("add_tile", salt)), resp.hovered(), 0.13);
     let p = ui.painter();
     p.rect_filled(
         rect,
         CornerRadius::same(13),
-        if hover { BORDER_HOVER } else { BORDER },
+        lerp_color(BORDER, BORDER_HOVER, t),
     );
     p.rect_filled(
         rect.shrink(1.0),
         CornerRadius::same(12),
-        if hover { CARD_HOVER } else { CARD },
+        lerp_color(CARD, CARD_HOVER, t),
     );
     let c = rect.center();
-    let col = if hover { TEXT } else { MUTED };
+    let col = lerp_color(MUTED, TEXT, t);
     p.line_segment(
         [c + vec2(-9.0, 0.0), c + vec2(9.0, 0.0)],
         Stroke::new(1.6_f32, col),
@@ -2053,31 +2324,39 @@ fn add_tile(ui: &mut egui::Ui) -> egui::Response {
 fn attachment_row(ui: &mut egui::Ui, a: &Attachment, k: f32) -> (bool, bool) {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 50.0 * k), Sense::click());
-    let hover = resp.hovered();
+    let t = ui.ctx().animate_bool_with_time(
+        Id::new(("attachment_row", &a.file)),
+        resp.hovered(),
+        0.13,
+    );
     let p = ui.painter();
     p.rect_filled(
         rect,
         CornerRadius::same((10.0 * k) as u8),
-        if hover { BORDER_HOVER } else { BORDER },
+        lerp_color(BORDER, BORDER_HOVER, t),
     );
     p.rect_filled(
         rect.shrink(1.0),
         CornerRadius::same((9.0 * k) as u8),
-        if hover { CARD_HOVER } else { CARD },
+        lerp_color(CARD, CARD_HOVER, t),
     );
 
     let icon = Rect::from_center_size(
         pos2(rect.left() + 24.0 * k, rect.center().y),
         Vec2::splat(28.0 * k),
     );
-    p.rect_filled(icon, CornerRadius::same((7.0 * k) as u8), FIELD);
+    p.rect_filled(
+        icon,
+        CornerRadius::same((7.0 * k) as u8),
+        lerp_color(FIELD, CARD_HOVER, t),
+    );
     let (short, full) = attachment_kind(&a.name);
     p.text(
         icon.center(),
         Align2::CENTER_CENTER,
         short,
         FontId::proportional(8.5 * k),
-        FAINT,
+        lerp_color(FAINT, MUTED, t),
     );
 
     let text_left = rect.left() + 44.0 * k;
@@ -2091,34 +2370,32 @@ fn attachment_row(ui: &mut egui::Ui, a: &Attachment, k: f32) -> (bool, bool) {
         Align2::LEFT_CENTER,
         &a.name,
         FontId::proportional(12.0 * k),
-        TEXT,
+        lerp_color(TEXT, Color32::WHITE, t * 0.4),
     );
     p.with_clip_rect(clip).text(
         pos2(text_left, rect.top() + 35.0 * k),
         Align2::LEFT_CENTER,
         full,
         FontId::proportional(9.5 * k),
-        MUTED,
+        lerp_color(MUTED, TEXT, t * 0.4),
     );
 
     let del_rect = Rect::from_center_size(
         pos2(rect.right() - 17.0 * k, rect.center().y),
         Vec2::splat(26.0 * k),
     );
-    let del = ui.interact(
+    let del_id = ui.id().with(("delete_attachment", &a.file));
+    let del = ui.interact(del_rect, del_id, Sense::click());
+    let del_t = ui
+        .ctx()
+        .animate_bool_with_time(del_id.with("hover"), del.hovered(), 0.12);
+    p.rect_filled(
         del_rect,
-        ui.id().with(("delete_attachment", &a.file)),
-        Sense::click(),
+        CornerRadius::same((7.0 * k) as u8),
+        lerp_color(Color32::TRANSPARENT, Color32::from_rgb(42, 22, 24), del_t),
     );
-    if del.hovered() {
-        p.rect_filled(
-            del_rect,
-            CornerRadius::same((7.0 * k) as u8),
-            Color32::from_rgb(42, 22, 24),
-        );
-    }
     let c = del_rect.center();
-    let col = if del.hovered() { DANGER } else { FAINT };
+    let col = lerp_color(FAINT, DANGER, del_t);
     p.line_segment(
         [
             c + vec2(-4.0 * k, -4.0 * k),
@@ -2139,59 +2416,64 @@ fn attachment_row(ui: &mut egui::Ui, a: &Attachment, k: f32) -> (bool, bool) {
         Align2::RIGHT_CENTER,
         "открыть",
         FontId::proportional(9.0 * k),
-        FAINT,
+        lerp_color(FAINT, MUTED, t),
     );
 
     (resp.clicked() && !del.hovered(), del.clicked())
 }
 
-fn data_card(ui: &mut egui::Ui, title: &str) -> egui::Response {
+fn data_card(ui: &mut egui::Ui, id: u32, title: &str) -> egui::Response {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 54.0), Sense::click());
-    let hover = resp.hovered();
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(Id::new(("data_card", id)), resp.hovered(), 0.13);
     let p = ui.painter();
     p.rect_filled(
         rect,
         CornerRadius::same(11),
-        if hover { BORDER_HOVER } else { BORDER },
+        lerp_color(BORDER, BORDER_HOVER, t),
     );
     p.rect_filled(
         rect.shrink(1.0),
         CornerRadius::same(10),
-        if hover { CARD_HOVER } else { CARD },
+        lerp_color(CARD, CARD_HOVER, t),
     );
     p.with_clip_rect(rect.shrink2(vec2(16.0, 0.0))).text(
         pos2(rect.left() + 16.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(14.5),
-        TEXT,
+        lerp_color(TEXT, Color32::WHITE, t * 0.45),
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-fn reminder_card(ui: &mut egui::Ui, r: &Reminder) -> egui::Response {
+fn reminder_card(ui: &mut egui::Ui, id: u32, r: &Reminder) -> egui::Response {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
-    let hover = resp.hovered();
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(Id::new(("reminder_card", id)), resp.hovered(), 0.13);
     let p = ui.painter();
     p.rect_filled(
         rect,
         CornerRadius::same(11),
-        if hover { BORDER_HOVER } else { BORDER },
+        lerp_color(BORDER, BORDER_HOVER, t),
     );
     p.rect_filled(
         rect.shrink(1.0),
         CornerRadius::same(10),
-        if hover { CARD_HOVER } else { CARD },
+        lerp_color(CARD, CARD_HOVER, t),
     );
     let clip = rect.shrink2(vec2(16.0, 0.0));
+    let title_base = if r.fired { MUTED } else { TEXT };
     p.with_clip_rect(clip).text(
         pos2(rect.left() + 16.0, rect.top() + 22.0),
         Align2::LEFT_CENTER,
         &r.title,
         FontId::proportional(14.5),
-        if r.fired { MUTED } else { TEXT },
+        lerp_color(title_base, Color32::WHITE, t * 0.4),
     );
     let date_color = if r.fired { FAINT } else { MUTED };
     let date = if r.fired {
@@ -2204,7 +2486,7 @@ fn reminder_card(ui: &mut egui::Ui, r: &Reminder) -> egui::Response {
         Align2::LEFT_CENTER,
         date,
         FontId::proportional(11.0),
-        date_color,
+        lerp_color(date_color, TEXT, t * 0.3),
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -2212,34 +2494,36 @@ fn reminder_card(ui: &mut egui::Ui, r: &Reminder) -> egui::Response {
 fn choice_row(ui: &mut egui::Ui, title: &str, sub: &str, k: f32) -> bool {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 64.0 * k), Sense::click());
-    let hover = resp.hovered();
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(Id::new(("choice_row", title)), resp.hovered(), 0.13);
     let p = ui.painter();
     p.rect_filled(
         rect,
         CornerRadius::same((11.0 * k) as u8),
-        if hover { BORDER_HOVER } else { BORDER },
+        lerp_color(BORDER, BORDER_HOVER, t),
     );
     p.rect_filled(
         rect.shrink(1.0 * k),
         CornerRadius::same((10.0 * k) as u8),
-        if hover { CARD_HOVER } else { CARD },
+        lerp_color(CARD, CARD_HOVER, t),
     );
     p.text(
         pos2(rect.left() + 16.0 * k, rect.top() + 23.0 * k),
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(14.5 * k),
-        TEXT,
+        lerp_color(TEXT, Color32::WHITE, t * 0.4),
     );
     p.text(
         pos2(rect.left() + 16.0 * k, rect.top() + 44.0 * k),
         Align2::LEFT_CENTER,
         sub,
         FontId::proportional(11.0 * k),
-        MUTED,
+        lerp_color(MUTED, TEXT, t * 0.35),
     );
     let c = pos2(rect.right() - 20.0 * k, rect.center().y);
-    let col = if hover { TEXT } else { FAINT };
+    let col = lerp_color(FAINT, TEXT, t);
     p.line_segment(
         [
             pos2(c.x - 3.0 * k, c.y - 5.0 * k),
@@ -2266,13 +2550,16 @@ impl eframe::App for App {
             ctx.set_zoom_factor(zoom);
         }
 
-        // Пока окно активно — плавно переливаем градиент названия.
+        // Плавные анимации нужны только когда включён хотя бы один градиент.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        ctx.request_repaint_after(if focused {
+        let animated = !self.settings.minimal || bg_gradient_active(&self.settings);
+        ctx.request_repaint_after(if focused && animated {
             Duration::from_millis(45)
         } else {
             Duration::from_secs(1)
         });
+
+        paint_background(ctx, &self.settings);
 
         if self.start_minimized {
             self.start_minimized = false;
@@ -2314,7 +2601,11 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(BG)
+                    .fill(if bg_gradient_active(&self.settings) {
+                        Color32::TRANSPARENT
+                    } else {
+                        BG
+                    })
                     .inner_margin(Margin::symmetric(40, 24)),
             )
             .show(ctx, |ui| {
@@ -2326,6 +2617,16 @@ impl eframe::App for App {
                     self.reminder_column(&mut cols[1], &reminders);
                 });
             });
+
+        let now = ctx.input(|i| i.time);
+        if self.overlay != self.prev_overlay {
+            self.prev_overlay = self.overlay;
+            if self.overlay != Overlay::None {
+                self.dialog_start = now;
+            }
+        }
+        let raw = (((now - self.dialog_start) / 0.16) as f32).clamp(0.0, 1.0);
+        self.dialog_anim = 1.0 - (1.0 - raw).powi(3);
 
         self.overlays(ctx, &entries, &reminders);
     }

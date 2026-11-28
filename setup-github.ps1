@@ -76,7 +76,7 @@ if (-not (Test-Path ".git")) {
 git add .
 git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
-    git commit -m "LUMORA 1.3.0: данные, напоминания, файлы"
+    git commit -m "LUMORA 1.3.1: анимации, фон, минималистичный вид и фото"
     Check "git commit"
 }
 git branch -M main
@@ -95,10 +95,10 @@ Write-Host ""
 Write-Host "Готово. Код отправлен, GitHub Actions собирает lumora.exe (обычно 5-10 минут)."
 
 # 7. Релиз с постоянной ссылкой на exe (необязательно)
-$rel = Read-Host "Опубликовать релиз v1.3.0 со ссылкой для скачивания exe? (y/N)"
+$rel = Read-Host "Опубликовать релиз v1.3.1 со ссылкой для скачивания exe? (y/N)"
 if ($rel -match '^(y|yes|д|да)$') {
-    git tag v1.3.0
-    git push origin v1.3.0
+    git tag v1.3.1
+    git push origin v1.3.1
     Check "git push tag"
     Write-Host "Когда сборка закончится, exe появится в разделе Releases репозитория."
 }

@@ -29,9 +29,9 @@ const CARD_HOVER: Color32 = Color32::from_rgb(27, 27, 31);
 const FIELD: Color32 = Color32::from_rgb(23, 23, 27);
 const BORDER: Color32 = Color32::from_rgb(36, 36, 42);
 const BORDER_HOVER: Color32 = Color32::from_rgb(78, 78, 88);
-const TEXT: Color32 = Color32::from_rgb(243, 243, 246);
-const MUTED: Color32 = Color32::from_rgb(146, 146, 156);
-const FAINT: Color32 = Color32::from_rgb(92, 92, 102);
+const TEXT_DEFAULT: Color32 = Color32::from_rgb(243, 243, 246);
+const MUTED_DEFAULT: Color32 = Color32::from_rgb(146, 146, 156);
+const FAINT_DEFAULT: Color32 = Color32::from_rgb(92, 92, 102);
 const ACCENT: Color32 = Color32::from_rgb(240, 240, 244);
 const DANGER: Color32 = Color32::from_rgb(232, 106, 106);
 
@@ -104,6 +104,18 @@ struct Settings {
     bg_to: [u8; 3],
     #[serde(default)]
     minimal: bool,
+    #[serde(default)]
+    btn_gradient: bool,
+    #[serde(default = "default_btn_from")]
+    btn_from: [u8; 3],
+    #[serde(default = "default_btn_to")]
+    btn_to: [u8; 3],
+    #[serde(default)]
+    text_gradient: bool,
+    #[serde(default = "default_text_from")]
+    text_from: [u8; 3],
+    #[serde(default = "default_text_to")]
+    text_to: [u8; 3],
 }
 
 fn default_ui_scale() -> f32 {
@@ -130,6 +142,22 @@ fn default_bg_to() -> [u8; 3] {
     [23, 18, 40]
 }
 
+fn default_btn_from() -> [u8; 3] {
+    [240, 240, 244]
+}
+
+fn default_btn_to() -> [u8; 3] {
+    [139, 124, 255]
+}
+
+fn default_text_from() -> [u8; 3] {
+    [243, 243, 246]
+}
+
+fn default_text_to() -> [u8; 3] {
+    [180, 170, 255]
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -141,6 +169,12 @@ impl Default for Settings {
             bg_from: default_bg_from(),
             bg_to: default_bg_to(),
             minimal: false,
+            btn_gradient: false,
+            btn_from: default_btn_from(),
+            btn_to: default_btn_to(),
+            text_gradient: false,
+            text_from: default_text_from(),
+            text_to: default_text_to(),
         }
     }
 }
@@ -233,6 +267,124 @@ fn attachments_dir() -> PathBuf {
 
 fn rgb(color: [u8; 3]) -> Color32 {
     Color32::from_rgb(color[0], color[1], color[2])
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    text: Color32,
+    muted: Color32,
+    faint: Color32,
+    text_from: Color32,
+    text_to: Color32,
+    text_gradient: bool,
+    btn: Color32,
+    btn_from: Color32,
+    btn_to: Color32,
+    btn_gradient: bool,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Palette {
+            text: TEXT_DEFAULT,
+            muted: MUTED_DEFAULT,
+            faint: FAINT_DEFAULT,
+            text_from: TEXT_DEFAULT,
+            text_to: TEXT_DEFAULT,
+            text_gradient: false,
+            btn: ACCENT,
+            btn_from: ACCENT,
+            btn_to: ACCENT,
+            btn_gradient: false,
+        }
+    }
+}
+
+impl Palette {
+    fn from_settings(settings: &Settings) -> Self {
+        if settings.minimal {
+            return Palette::default();
+        }
+        let text_from = rgb(settings.text_from);
+        let text_to = rgb(settings.text_to);
+        let text = if settings.text_gradient {
+            lerp_color(text_from, text_to, 0.5)
+        } else {
+            text_from
+        };
+        let btn_from = rgb(settings.btn_from);
+        let btn_to = rgb(settings.btn_to);
+        let btn = if settings.btn_gradient {
+            lerp_color(btn_from, btn_to, 0.5)
+        } else {
+            btn_from
+        };
+        Palette {
+            text,
+            muted: lerp_color(text, BG, 0.55),
+            faint: lerp_color(text, BG, 0.75),
+            text_from,
+            text_to,
+            text_gradient: settings.text_gradient,
+            btn,
+            btn_from,
+            btn_to,
+            btn_gradient: settings.btn_gradient,
+        }
+    }
+}
+
+thread_local! {
+    static PALETTE: std::cell::RefCell<Palette> =
+        std::cell::RefCell::new(Palette::default());
+}
+
+fn palette() -> Palette {
+    PALETTE.with(|p| *p.borrow())
+}
+
+fn set_palette(p: Palette) {
+    PALETTE.with(|c| *c.borrow_mut() = p);
+}
+
+fn text_color() -> Color32 {
+    palette().text
+}
+
+fn muted_color() -> Color32 {
+    palette().muted
+}
+
+fn faint_color() -> Color32 {
+    palette().faint
+}
+
+fn button_color() -> Color32 {
+    palette().btn
+}
+
+fn button_from() -> Color32 {
+    palette().btn_from
+}
+
+fn button_to() -> Color32 {
+    palette().btn_to
+}
+
+fn button_gradient() -> bool {
+    palette().btn_gradient
+}
+
+fn text_gradient() -> bool {
+    palette().text_gradient
+}
+
+fn text_from() -> Color32 {
+    palette().text_from
+}
+
+fn text_to() -> Color32 {
+    palette().text_to
 }
 
 fn save(shared: &mut Shared) {
@@ -594,7 +746,7 @@ fn setup_style(ctx: &egui::Context) {
     v.faint_bg_color = CARD;
     v.window_stroke = Stroke::new(1.0_f32, BORDER);
     v.selection.bg_fill = Color32::from_rgb(60, 60, 70);
-    v.selection.stroke = Stroke::new(1.0_f32, TEXT);
+    v.selection.stroke = Stroke::new(1.0_f32, text_color());
 
     let r = CornerRadius::same(6);
     v.widgets.noninteractive.corner_radius = r;
@@ -629,6 +781,63 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
         lerp(a.b(), b.b()),
         lerp(a.a(), b.a()),
     )
+}
+
+fn contrast_color(bg: Color32) -> Color32 {
+    let luminance =
+        0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
+    if luminance > 150.0 {
+        Color32::from_rgb(10, 10, 12)
+    } else {
+        Color32::WHITE
+    }
+}
+
+fn paint_gradient_round_rect(
+    p: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    from: Color32,
+    to: Color32,
+) {
+    if from == to || rect.width() <= 1.0 {
+        p.rect_filled(
+            rect,
+            CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
+            from,
+        );
+        return;
+    }
+    let r = radius.min(rect.height() * 0.5).max(0.0);
+    let steps = (rect.width().ceil() as usize).clamp(16, 120);
+    let w = rect.width() / steps as f32;
+    for i in 0..steps {
+        let x0 = rect.left() + i as f32 * w;
+        let x1 = x0 + w + 0.5;
+        let cx = (x0 + x1) * 0.5;
+        let dx = if cx < rect.left() + r {
+            rect.left() + r - cx
+        } else if cx > rect.right() - r {
+            cx - (rect.right() - r)
+        } else {
+            0.0
+        };
+        let inset = if dx > 0.0 {
+            r - (r * r - dx * dx).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+        let slice = Rect::from_min_max(
+            pos2(x0, rect.top() + inset),
+            pos2(x1, rect.bottom() - inset),
+        );
+        let t = (cx - rect.left()) / rect.width();
+        p.rect_filled(
+            slice,
+            CornerRadius::same(0),
+            lerp_color(from, to, t),
+        );
+    }
 }
 
 fn bg_gradient_active(settings: &Settings) -> bool {
@@ -670,7 +879,7 @@ fn paint_gradient_word(
     let font = FontId::proportional(size);
     let galleys: Vec<_> = text
         .chars()
-        .map(|ch| p.layout_no_wrap(ch.to_string(), font.clone(), TEXT))
+        .map(|ch| p.layout_no_wrap(ch.to_string(), font.clone(), text_color()))
         .collect();
     let total: f32 = galleys.iter().map(|g| g.size().x).sum::<f32>()
         + tracking * (galleys.len().saturating_sub(1)) as f32;
@@ -684,6 +893,56 @@ fn paint_gradient_word(
         let color = lerp_color(from, to, wave);
         p.galley_with_override_text_color(pos2(x, center.y - h / 2.0), g, color);
         x += w + tracking;
+    }
+}
+
+fn paint_theme_text(
+    p: &egui::Painter,
+    pos: Pos2,
+    align: Align2,
+    text: &str,
+    font: FontId,
+    base: Color32,
+) {
+    if !text_gradient() || text.is_empty() {
+        p.text(pos, align, text, font, base);
+        return;
+    }
+    let galleys: Vec<_> = text
+        .chars()
+        .map(|ch| p.layout_no_wrap(ch.to_string(), font.clone(), base))
+        .collect();
+    let total: f32 = galleys.iter().map(|g| g.size().x).sum();
+    let max_h = galleys
+        .iter()
+        .map(|g| g.size().y)
+        .fold(0.0_f32, f32::max);
+    let start_x = match align.x() {
+        egui::Align::Min => pos.x,
+        egui::Align::Center => pos.x - total / 2.0,
+        egui::Align::Max => pos.x - total,
+    };
+    let start_y = match align.y() {
+        egui::Align::Min => pos.y,
+        egui::Align::Center => pos.y - max_h / 2.0,
+        egui::Align::Max => pos.y - max_h,
+    };
+    let mut x = start_x;
+    for g in galleys {
+        let w = g.size().x;
+        let h = g.size().y;
+        let t = if total > 0.0 {
+            (x - start_x) / total
+        } else {
+            0.0
+        };
+        let color = lerp_color(text_from(), text_to(), t);
+        p.galley_with_override_text_color(
+            pos2(x, start_y + (max_h - h) / 2.0),
+            g,
+            color,
+        );
+        x += w;
     }
 }
 
@@ -709,18 +968,19 @@ fn dialog_header(ui: &mut egui::Ui, caption: &str, title: &str, k: f32) -> bool 
         Align2::LEFT_TOP,
         caption,
         FontId::proportional(9.5 * k),
-        FAINT,
+        faint_color(),
     );
-    p.with_clip_rect(Rect::from_min_max(
+    let text_painter = p.with_clip_rect(Rect::from_min_max(
         pos2(rect.left(), rect.top()),
         pos2(rect.right() - 40.0 * k, rect.bottom()),
-    ))
-    .text(
+    ));
+    paint_theme_text(
+        &text_painter,
         pos2(rect.left(), rect.top() + 19.0 * k),
         Align2::LEFT_TOP,
         title,
         FontId::proportional(20.0 * k),
-        TEXT,
+        text_color(),
     );
 
     let btn = Rect::from_center_size(
@@ -738,7 +998,7 @@ fn dialog_header(ui: &mut egui::Ui, caption: &str, title: &str, k: f32) -> bool 
         lerp_color(Color32::TRANSPARENT, CARD_HOVER, t),
     );
     let c = btn.center();
-    let col = lerp_color(MUTED, TEXT, t);
+    let col = lerp_color(muted_color(), text_color(), t);
     p.line_segment(
         [c + vec2(-4.0 * k, -4.0 * k), c + vec2(4.0 * k, 4.0 * k)],
         Stroke::new(1.3_f32, col),
@@ -792,7 +1052,7 @@ enum BtnKind {
 
 fn text_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
     ui.painter()
-        .layout_no_wrap(text.to_string(), FontId::proportional(size), TEXT)
+        .layout_no_wrap(text.to_string(), FontId::proportional(size), text_color())
         .size()
         .x
 }
@@ -805,37 +1065,50 @@ fn button(ui: &mut egui::Ui, text: &str, kind: BtnKind, k: f32) -> egui::Respons
         .ctx()
         .animate_bool_with_time(resp.id, resp.hovered(), 0.13);
     let p = ui.painter();
-    let (fill, col) = match kind {
-        BtnKind::Primary => (
-            lerp_color(ACCENT, Color32::WHITE, t),
-            Color32::from_rgb(10, 10, 12),
-        ),
-        BtnKind::Ghost => (
-            lerp_color(PANEL, CARD_HOVER, t),
-            lerp_color(MUTED, TEXT, t),
-        ),
-        BtnKind::Danger => (
-            lerp_color(PANEL, Color32::from_rgb(42, 22, 24), t),
-            DANGER,
-        ),
-    };
-    match kind {
+    let radius = 9.0 * k;
+    let col = match kind {
         BtnKind::Primary => {
-            p.rect_filled(rect, CornerRadius::same((9.0 * k) as u8), fill);
+            let from = lerp_color(button_from(), Color32::WHITE, t * 0.18);
+            let to = lerp_color(button_to(), Color32::WHITE, t * 0.18);
+            if button_gradient() {
+                paint_gradient_round_rect(p, rect, radius, from, to);
+                contrast_color(lerp_color(from, to, 0.5))
+            } else {
+                p.rect_filled(
+                    rect,
+                    CornerRadius::same(radius as u8),
+                    from,
+                );
+                contrast_color(from)
+            }
         }
-        _ => {
+        BtnKind::Ghost => {
             p.rect_filled(
                 rect,
-                CornerRadius::same((9.0 * k) as u8),
+                CornerRadius::same(radius as u8),
+                lerp_color(BORDER, button_color(), t),
+            );
+            p.rect_filled(
+                rect.shrink(1.0 * k),
+                CornerRadius::same((radius - 1.0) as u8),
+                lerp_color(PANEL, CARD_HOVER, t),
+            );
+            lerp_color(muted_color(), button_color(), t)
+        }
+        BtnKind::Danger => {
+            p.rect_filled(
+                rect,
+                CornerRadius::same(radius as u8),
                 lerp_color(BORDER, BORDER_HOVER, t),
             );
             p.rect_filled(
                 rect.shrink(1.0 * k),
-                CornerRadius::same((8.0 * k) as u8),
-                fill,
+                CornerRadius::same((radius - 1.0) as u8),
+                lerp_color(PANEL, Color32::from_rgb(42, 22, 24), t),
             );
+            DANGER
         }
-    }
+    };
     p.text(rect.center(), Align2::CENTER_CENTER, text, font, col);
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -850,14 +1123,19 @@ fn chip(ui: &mut egui::Ui, text: &str, selected: bool, k: f32) -> egui::Response
         .ctx()
         .animate_bool_with_time(resp.id.with("selected"), selected, 0.18);
     let base = lerp_color(FIELD, CARD_HOVER, hover_t);
-    let fill = lerp_color(base, ACCENT, select_t);
+    let from = lerp_color(base, button_from(), select_t);
+    let to = lerp_color(base, button_to(), select_t);
+    let p = ui.painter();
+    if select_t > 0.001 {
+        paint_gradient_round_rect(p, rect, 14.0 * k, from, to);
+    } else {
+        p.rect_filled(rect, CornerRadius::same((14.0 * k) as u8), base);
+    }
     let col = lerp_color(
-        lerp_color(MUTED, TEXT, hover_t),
-        Color32::from_rgb(10, 10, 12),
+        lerp_color(muted_color(), text_color(), hover_t),
+        contrast_color(button_color()),
         select_t,
     );
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same((14.0 * k) as u8), fill);
     p.text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -869,7 +1147,7 @@ fn chip(ui: &mut egui::Ui, text: &str, selected: bool, k: f32) -> egui::Response
 }
 
 fn caption(ui: &mut egui::Ui, text: &str, k: f32) {
-    ui.label(RichText::new(text).size(9.5 * k).color(FAINT));
+    ui.label(RichText::new(text).size(9.5 * k).color(faint_color()));
 }
 
 fn check_row(ui: &mut egui::Ui, checked: &mut bool, text: &str, k: f32) -> egui::Response {
@@ -894,13 +1172,14 @@ fn check_row(ui: &mut egui::Ui, checked: &mut bool, text: &str, k: f32) -> egui:
     p.rect_filled(
         box_rect.shrink(1.0 * k),
         CornerRadius::same((3.0 * k) as u8),
-        lerp_color(FIELD, ACCENT, check_t),
+        lerp_color(FIELD, button_color(), check_t),
     );
     let c = box_rect.center();
+    let check_base = contrast_color(button_color());
     let check_col = Color32::from_rgba_unmultiplied(
-        BG.r(),
-        BG.g(),
-        BG.b(),
+        check_base.r(),
+        check_base.g(),
+        check_base.b(),
         (check_t * 255.0).round() as u8,
     );
     p.line_segment(
@@ -922,7 +1201,7 @@ fn check_row(ui: &mut egui::Ui, checked: &mut bool, text: &str, k: f32) -> egui:
         Align2::LEFT_CENTER,
         text,
         FontId::proportional(12.0 * k),
-        lerp_color(MUTED, TEXT, hover_t),
+        lerp_color(muted_color(), text_color(), hover_t),
     );
     if resp.clicked() {
         *checked = !*checked;
@@ -937,7 +1216,7 @@ fn note_box(ui: &mut egui::Ui, text: &str, k: f32) {
         .inner_margin(Margin::symmetric((14.0 * k) as i8, (12.0 * k) as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(text).size(13.0 * k).color(MUTED));
+            ui.label(RichText::new(text).size(13.0 * k).color(muted_color()));
         });
 }
 
@@ -947,6 +1226,7 @@ fn note_box(ui: &mut egui::Ui, text: &str, k: f32) {
 enum Overlay {
     None,
     Categories,
+    CategoryView,
     DataForm,
     DataView,
     ReminderForm,
@@ -966,11 +1246,14 @@ struct App {
     d_edit: Option<u32>,
     d_error: String,
     d_category: Option<u32>,
-    d_return_categories: bool,
+    d_back: Overlay,
     new_category: String,
     category_error: String,
     adding_category: bool,
     focus_new_category: bool,
+    view_category: Option<u32>,
+    data_view_back: Overlay,
+    deleting_category: Option<u32>,
 
     r_title: String,
     r_note: String,
@@ -982,6 +1265,7 @@ struct App {
     autostart: bool,
     settings: Settings,
     settings_msg: String,
+    theme_text_applied: Color32,
     preview_cache: HashMap<String, Option<egui::TextureHandle>>,
     dialog_start: f64,
     dialog_anim: f32,
@@ -1008,11 +1292,14 @@ impl App {
             d_edit: None,
             d_error: String::new(),
             d_category: None,
-            d_return_categories: false,
+            d_back: Overlay::None,
             new_category: String::new(),
             category_error: String::new(),
             adding_category: false,
             focus_new_category: false,
+            view_category: None,
+            data_view_back: Overlay::None,
+            deleting_category: None,
 
             r_title: String::new(),
             r_note: String::new(),
@@ -1024,6 +1311,7 @@ impl App {
             autostart: autostart_enabled(),
             settings: load_settings(),
             settings_msg: String::new(),
+            theme_text_applied: TEXT_DEFAULT,
             preview_cache: HashMap::new(),
             dialog_start: 0.0,
             dialog_anim: 1.0,
@@ -1131,7 +1419,7 @@ impl App {
                 drag.on_hover_cursor(CursorIcon::Grab);
 
                 let (title_from, title_to) = if self.settings.minimal {
-                    (TEXT, TEXT)
+                    (text_color(), text_color())
                 } else {
                     (rgb(self.settings.title_from), rgb(self.settings.title_to))
                 };
@@ -1152,7 +1440,7 @@ impl App {
                         Align2::LEFT_CENTER,
                         format!("v{APP_VERSION}"),
                         FontId::proportional(10.0),
-                        FAINT,
+                        faint_color(),
                     );
                 }
 
@@ -1178,7 +1466,7 @@ impl App {
                     Align2::CENTER_CENTER,
                     "Настройки",
                     FontId::proportional(12.0),
-                    lerp_color(MUTED, TEXT, t),
+                    lerp_color(muted_color(), text_color(), t),
                 );
                 if resp.clicked() {
                     self.settings_msg.clear();
@@ -1231,71 +1519,15 @@ impl App {
             self.overlay = Overlay::Categories;
         }
         ui.add_space(10.0);
-
-        let height = ui.available_height().max(80.0);
-        ScrollArea::vertical()
-            .id_salt("lumora_data_scroll")
-            .auto_shrink([false, false])
-            .max_height(height)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if entries.is_empty() {
-                    ui.label(
-                        RichText::new("Создайте категорию и добавьте данные")
-                            .size(11.0)
-                            .color(FAINT),
-                    );
-                    ui.add_space(8.0);
-                }
-
-                let mut groups: Vec<(&str, Vec<&Entry>)> = Vec::new();
-                if categories.is_empty() {
-                    if !entries.is_empty() {
-                        groups.push(("", entries.iter().collect()));
-                    }
-                } else {
-                    for category in categories {
-                        let list: Vec<&Entry> = entries
-                            .iter()
-                            .filter(|e| e.category_id == Some(category.id))
-                            .collect();
-                        if !list.is_empty() {
-                            groups.push((category.name.as_str(), list));
-                        }
-                    }
-                    let uncategorized: Vec<&Entry> = entries
-                        .iter()
-                        .filter(|e| {
-                            e.category_id.map_or(true, |id| {
-                                !categories.iter().any(|c| c.id == id)
-                            })
-                        })
-                        .collect();
-                    if !uncategorized.is_empty() {
-                        groups.push(("Без категории", uncategorized));
-                    }
-                }
-
-                for (name, list) in groups {
-                    if !name.is_empty() {
-                        ui.label(
-                            RichText::new(name.to_uppercase())
-                                .size(9.5)
-                                .color(FAINT),
-                        );
-                        ui.add_space(6.0);
-                    }
-                    for e in list {
-                        if data_card(ui, e.id, &e.title).clicked() {
-                            self.overlay_id = e.id;
-                            self.overlay = Overlay::DataView;
-                            self.copied = false;
-                        }
-                        ui.add_space(8.0);
-                    }
-                    ui.add_space(4.0);
-                }
-            });
+        ui.label(
+            RichText::new(if entries.is_empty() {
+                "Создайте категорию и добавьте данные"
+            } else {
+                "Записи находятся внутри категорий"
+            })
+            .size(11.0)
+            .color(faint_color()),
+        );
     }
 
     fn reminder_column(&mut self, ui: &mut egui::Ui, reminders: &[Reminder]) {
@@ -1313,7 +1545,7 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if reminders.is_empty() {
-                    ui.label(RichText::new("Пока нет напоминаний").size(11.0).color(FAINT));
+                    ui.label(RichText::new("Пока нет напоминаний").size(11.0).color(faint_color()));
                     ui.add_space(8.0);
                 }
                 for r in reminders {
@@ -1351,25 +1583,27 @@ impl App {
                 self.d_category = None;
             }
         }
-        self.d_return_categories = false;
+        self.d_back = Overlay::None;
         self.d_error.clear();
         self.overlay = Overlay::DataForm;
     }
 
-    fn start_data_form_in_category(&mut self, category_id: u32) {
+    fn start_data_form_in_category(&mut self, category_id: Option<u32>, back: Overlay) {
         self.start_data_form(None);
-        self.d_category = Some(category_id);
-        self.d_return_categories = true;
+        self.d_category = category_id;
+        self.d_back = back;
         self.overlay = Overlay::DataForm;
     }
 
     fn data_form_back(&mut self) {
-        self.overlay = if self.d_return_categories {
-            Overlay::Categories
-        } else {
-            Overlay::None
-        };
-        self.d_return_categories = false;
+        let back = self.d_back;
+        self.d_back = Overlay::None;
+        self.overlay = back;
+    }
+
+    fn open_category(&mut self, category_id: Option<u32>) {
+        self.view_category = category_id;
+        self.overlay = Overlay::CategoryView;
     }
 
     fn start_reminder_form(&mut self) {
@@ -1393,7 +1627,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new("ОШИБКА").size(9.5).color(DANGER));
                     ui.add_space(2.0);
-                    ui.label(RichText::new(err).size(12.5).color(TEXT));
+                    ui.label(RichText::new(err).size(12.5).color(text_color()));
                     ui.add_space(8.0);
                     if button(ui, "Закрыть", BtnKind::Ghost, 1.0).clicked() {
                         close = true;
@@ -1416,11 +1650,11 @@ impl App {
                     ui.label(
                         RichText::new("СРАБОТАЛИ НАПОМИНАНИЯ")
                             .size(9.5)
-                            .color(MUTED),
+                            .color(muted_color()),
                     );
                     ui.add_space(4.0);
                     for a in alerts {
-                        ui.label(RichText::new(a).size(14.0).color(TEXT));
+                        ui.label(RichText::new(a).size(14.0).color(text_color()));
                     }
                     ui.add_space(8.0);
                     if button(ui, "Понятно", BtnKind::Ghost, 1.0).clicked() {
@@ -1446,6 +1680,7 @@ impl App {
         match self.overlay {
             Overlay::None => {}
             Overlay::Categories => self.categories_dialog(ctx, entries, categories),
+            Overlay::CategoryView => self.category_view_dialog(ctx, entries, categories),
             Overlay::DataForm => self.data_form(ctx, categories),
             Overlay::DataView => self.data_view(ctx, entries, categories),
             Overlay::ReminderForm => self.reminder_form(ctx),
@@ -1463,6 +1698,11 @@ impl App {
         let mut close = false;
         let mut create = false;
         let k = self.settings.dialog_scale;
+        let mut open_category: Option<u32> = None;
+        let mut add_category: Option<u32> = None;
+        let mut open_uncategorized = false;
+        let mut add_uncategorized = false;
+        let mut delete_now: Option<u32> = None;
 
         dialog(ctx, "categories", 480.0, k, self.dialog_anim, |ui| {
             if dialog_header(ui, "ДАННЫЕ", "Категории", k) {
@@ -1477,12 +1717,12 @@ impl App {
                 }
                 ui.vertical(|ui| {
                     ui.add_space(8.0 * k);
-                    ui.label(RichText::new("Новая категория").size(14.0 * k).color(TEXT));
+                    ui.label(RichText::new("Новая категория").size(14.0 * k).color(text_color()));
                     ui.add_space(2.0 * k);
                     ui.label(
                         RichText::new("Создать раздел для данных")
                             .size(10.5 * k)
-                            .color(FAINT),
+                            .color(faint_color()),
                     );
                 });
             });
@@ -1523,11 +1763,18 @@ impl App {
             }
 
             ui.add_space(16.0 * k);
-            if categories.is_empty() {
+            let uncategorized_count = entries
+                .iter()
+                .filter(|e| {
+                    e.category_id
+                        .map_or(true, |id| !categories.iter().any(|c| c.id == id))
+                })
+                .count();
+            if categories.is_empty() && uncategorized_count == 0 {
                 ui.label(
                     RichText::new("Пока нет категорий. Нажмите «+», чтобы создать первую.")
                         .size(11.0 * k)
-                        .color(FAINT),
+                        .color(faint_color()),
                 );
             } else {
                 let max_h = ui.ctx().screen_rect().height() * 0.42;
@@ -1542,14 +1789,116 @@ impl App {
                                 .iter()
                                 .filter(|e| e.category_id == Some(category.id))
                                 .count();
-                            if category_row(ui, category, count, k) {
-                                self.start_data_form_in_category(category.id);
+                            if self.deleting_category == Some(category.id) {
+                                Frame::new()
+                                    .fill(CARD)
+                                    .corner_radius(CornerRadius::same(
+                                        (10.0 * k) as u8,
+                                    ))
+                                    .inner_margin(Margin::symmetric(
+                                        (14.0 * k) as i8,
+                                        (12.0 * k) as i8,
+                                    ))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Удалить категорию «{}»?",
+                                                category.name
+                                            ))
+                                            .size(12.5 * k)
+                                            .color(text_color()),
+                                        );
+                                        ui.add_space(2.0 * k);
+                                        ui.label(
+                                            RichText::new(
+                                                "Записи останутся в «Без категории».",
+                                            )
+                                            .size(10.5 * k)
+                                            .color(muted_color()),
+                                        );
+                                        ui.add_space(6.0 * k);
+                                        ui.horizontal(|ui| {
+                                            if button(
+                                                ui,
+                                                "Удалить",
+                                                BtnKind::Danger,
+                                                k,
+                                            )
+                                            .clicked()
+                                            {
+                                                delete_now = Some(category.id);
+                                            }
+                                            if button(
+                                                ui,
+                                                "Отмена",
+                                                BtnKind::Ghost,
+                                                k,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.deleting_category = None;
+                                            }
+                                        });
+                                    });
+                                ui.add_space(8.0 * k);
+                                continue;
+                            }
+                            let (open, add, remove) =
+                                category_row(ui, Some(category), count, k, true);
+                            if open {
+                                open_category = Some(category.id);
+                            }
+                            if add {
+                                add_category = Some(category.id);
+                            }
+                            if remove {
+                                self.deleting_category = Some(category.id);
+                            }
+                            ui.add_space(8.0 * k);
+                        }
+                        if uncategorized_count > 0 {
+                            let (open, add, _) =
+                                category_row(ui, None, uncategorized_count, k, false);
+                            if open {
+                                open_uncategorized = true;
+                            }
+                            if add {
+                                add_uncategorized = true;
                             }
                             ui.add_space(8.0 * k);
                         }
                     });
             }
         });
+
+        if let Some(id) = open_category {
+            self.open_category(Some(id));
+        }
+        if open_uncategorized {
+            self.open_category(None);
+        }
+        if let Some(id) = add_category {
+            self.start_data_form_in_category(Some(id), Overlay::Categories);
+        }
+        if add_uncategorized {
+            self.start_data_form_in_category(None, Overlay::Categories);
+        }
+        if let Some(id) = delete_now {
+            let mut g = lock(&self.shared);
+            g.store.categories.retain(|c| c.id != id);
+            for entry in g.store.entries.iter_mut() {
+                if entry.category_id == Some(id) {
+                    entry.category_id = None;
+                }
+            }
+            save(&mut g);
+            drop(g);
+            self.deleting_category = None;
+            if self.view_category == Some(id) {
+                self.view_category = None;
+            }
+        }
 
         if create {
             let name = self.new_category.trim().to_string();
@@ -1579,6 +1928,97 @@ impl App {
         }
     }
 
+    fn category_view_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        entries: &[Entry],
+        categories: &[Category],
+    ) {
+        let category = self
+            .view_category
+            .and_then(|id| categories.iter().find(|c| c.id == id).cloned());
+        if self.view_category.is_some() && category.is_none() {
+            self.overlay = Overlay::Categories;
+            return;
+        }
+        let name = category
+            .as_ref()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "Без категории".to_string());
+        let k = self.settings.dialog_scale;
+        let mut close = false;
+        let mut add = false;
+        let mut open_entry: Option<u32> = None;
+
+        dialog(ctx, "category_view", 460.0, k, self.dialog_anim, |ui| {
+            if dialog_header(ui, "КАТЕГОРИЯ", &name, k) {
+                close = true;
+            }
+            let list: Vec<&Entry> = entries
+                .iter()
+                .filter(|e| e.category_id == self.view_category)
+                .collect();
+
+            ui.horizontal(|ui| {
+                if add_tile(ui, "category_view_add").clicked() {
+                    add = true;
+                }
+                ui.vertical(|ui| {
+                    ui.add_space(8.0 * k);
+                    ui.label(RichText::new("Добавить данные").size(14.0 * k).color(text_color()));
+                    ui.add_space(2.0 * k);
+                    ui.label(
+                        RichText::new(entries_label(list.len()))
+                            .size(10.5 * k)
+                            .color(faint_color()),
+                    );
+                });
+            });
+
+            ui.add_space(14.0 * k);
+            if list.is_empty() {
+                ui.label(
+                    RichText::new("В этой категории пока нет записей.")
+                        .size(11.0 * k)
+                        .color(faint_color()),
+                );
+            } else {
+                let max_h = ui.ctx().screen_rect().height() * 0.46;
+                ScrollArea::vertical()
+                    .id_salt("lumora_category_entries")
+                    .max_height(max_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for entry in &list {
+                            if data_card(ui, entry.id, &entry.title).clicked() {
+                                open_entry = Some(entry.id);
+                            }
+                            ui.add_space(8.0 * k);
+                        }
+                    });
+            }
+
+            ui.add_space(14.0 * k);
+            if button(ui, "Назад", BtnKind::Ghost, k).clicked() {
+                close = true;
+            }
+        });
+
+        if add {
+            self.start_data_form_in_category(self.view_category, Overlay::CategoryView);
+        }
+        if let Some(id) = open_entry {
+            self.overlay_id = id;
+            self.data_view_back = Overlay::CategoryView;
+            self.overlay = Overlay::DataView;
+            self.copied = false;
+        }
+        if close {
+            self.overlay = Overlay::Categories;
+        }
+    }
+
     fn data_form(&mut self, ctx: &egui::Context, categories: &[Category]) {
         let editing = self.d_edit.is_some();
         let mut close = false;
@@ -1599,7 +2039,7 @@ impl App {
                 close = true;
             }
 
-            ui.label(RichText::new("Категория").size(11.0 * k).color(MUTED));
+            ui.label(RichText::new("Категория").size(11.0 * k).color(muted_color()));
             ui.add_space(3.0 * k);
             ui.horizontal_wrapped(|ui| {
                 if chip(ui, "Без категории", self.d_category.is_none(), k).clicked() {
@@ -1623,12 +2063,12 @@ impl App {
                 ui.label(
                     RichText::new("Категории создаются в разделе «Категории».")
                         .size(10.0 * k)
-                        .color(FAINT),
+                        .color(faint_color()),
                 );
             }
             ui.add_space(10.0 * k);
 
-            ui.label(RichText::new("Название").size(11.0 * k).color(MUTED));
+            ui.label(RichText::new("Название").size(11.0 * k).color(muted_color()));
             ui.add_space(3.0 * k);
             ui.add(
                 egui::TextEdit::singleline(&mut self.d_title)
@@ -1637,7 +2077,7 @@ impl App {
             );
             ui.add_space(10.0 * k);
 
-            ui.label(RichText::new("Значение").size(11.0 * k).color(MUTED));
+            ui.label(RichText::new("Значение").size(11.0 * k).color(muted_color()));
             ui.add_space(3.0 * k);
             ui.add(
                 egui::TextEdit::multiline(&mut self.d_value)
@@ -1652,7 +2092,7 @@ impl App {
             ui.label(
                 RichText::new("Файлы можно прикрепить после сохранения.")
                     .size(10.0 * k)
-                    .color(FAINT),
+                    .color(faint_color()),
             );
 
             if !self.d_error.is_empty() {
@@ -1773,7 +2213,7 @@ impl App {
                         egui::Label::new(
                             RichText::new(shown_value.as_str())
                                 .size(13.5 * k)
-                                .color(TEXT),
+                                .color(text_color()),
                         )
                         .selectable(true),
                     );
@@ -1894,7 +2334,7 @@ impl App {
                     self.copied = true;
                 }
                 if self.copied {
-                    ui.label(RichText::new("Скопировано").size(11.0 * k).color(FAINT));
+                    ui.label(RichText::new("Скопировано").size(11.0 * k).color(faint_color()));
                 }
             });
         });
@@ -1902,8 +2342,10 @@ impl App {
         if let Some(file) = delete_file {
             self.remove_attachment(id, &file);
         }
+        let back = self.data_view_back;
         if edit {
             self.start_data_form(Some(id));
+            self.d_back = Overlay::DataView;
         }
         if delete {
             let files: Vec<String> = entry.attachments.iter().map(|a| a.file.clone()).collect();
@@ -1917,10 +2359,12 @@ impl App {
                 self.preview_cache.remove(&file);
             }
             self.revealed.remove(&id);
-            self.overlay = Overlay::None;
+            self.data_view_back = Overlay::None;
+            self.overlay = back;
         }
         if close {
-            self.overlay = Overlay::None;
+            self.data_view_back = Overlay::None;
+            self.overlay = back;
         }
     }
 
@@ -1934,7 +2378,7 @@ impl App {
                 close = true;
             }
 
-            ui.label(RichText::new("О чём напомнить").size(11.0 * k).color(MUTED));
+            ui.label(RichText::new("О чём напомнить").size(11.0 * k).color(muted_color()));
             ui.add_space(3.0 * k);
             ui.add(
                 egui::TextEdit::singleline(&mut self.r_title)
@@ -1943,7 +2387,7 @@ impl App {
             );
             ui.add_space(10.0 * k);
 
-            ui.label(RichText::new("Когда").size(11.0 * k).color(MUTED));
+            ui.label(RichText::new("Когда").size(11.0 * k).color(muted_color()));
             ui.add_space(3.0 * k);
             ui.add(
                 egui::TextEdit::singleline(&mut self.r_when)
@@ -1977,11 +2421,11 @@ impl App {
             ui.label(
                 RichText::new("Можно ввести дату вручную или таймер: +30m, +2h, +3d.")
                     .size(10.5 * k)
-                    .color(FAINT),
+                    .color(faint_color()),
             );
             ui.add_space(10.0 * k);
 
-            ui.label(RichText::new("Пояснение").size(11.0 * k).color(MUTED));
+            ui.label(RichText::new("Пояснение").size(11.0 * k).color(muted_color()));
             ui.add_space(3.0 * k);
             ui.add(
                 egui::TextEdit::multiline(&mut self.r_note)
@@ -2082,10 +2526,10 @@ impl App {
                     ui.label(
                         RichText::new(fmt_full(&r.when))
                             .size(14.0 * k)
-                            .color(TEXT),
+                            .color(text_color()),
                     );
                     ui.add_space(2.0 * k);
-                    ui.label(RichText::new(status.as_str()).size(11.0 * k).color(MUTED));
+                    ui.label(RichText::new(status.as_str()).size(11.0 * k).color(muted_color()));
                 });
 
             if !r.note.trim().is_empty() {
@@ -2151,7 +2595,7 @@ impl App {
                             "Без градиентов и декора. Плавные анимации остаются.",
                         )
                         .size(10.5 * k)
-                        .color(FAINT),
+                        .color(faint_color()),
                     );
 
                     ui.add_space(18.0 * k);
@@ -2172,7 +2616,7 @@ impl App {
                     ui.label(
                         RichText::new("Размер интерфейса и шрифтов.")
                             .size(10.5 * k)
-                            .color(FAINT),
+                            .color(faint_color()),
                     );
 
                     ui.add_space(14.0 * k);
@@ -2193,10 +2637,182 @@ impl App {
                     ui.label(
                         RichText::new("Размер окон создания и подробностей.")
                             .size(10.5 * k)
-                            .color(FAINT),
+                            .color(faint_color()),
                     );
 
                     if !self.settings.minimal {
+                        ui.add_space(18.0 * k);
+                        caption(ui, "ЦВЕТА", k);
+                        ui.add_space(4.0 * k);
+                        ui.label(
+                            RichText::new("Единый стиль кнопок и надписей.")
+                                .size(10.5 * k)
+                                .color(faint_color()),
+                        );
+
+                        ui.add_space(14.0 * k);
+                        caption(ui, "КНОПКИ", k);
+                        ui.add_space(4.0 * k);
+                        ui.horizontal(|ui| {
+                            if chip(
+                                ui,
+                                "Цвет",
+                                !self.settings.btn_gradient,
+                                k,
+                            )
+                            .clicked()
+                            {
+                                self.settings.btn_gradient = false;
+                                changed = true;
+                            }
+                            if chip(
+                                ui,
+                                "Градиент",
+                                self.settings.btn_gradient,
+                                k,
+                            )
+                            .clicked()
+                            {
+                                self.settings.btn_gradient = true;
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(4.0 * k);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .color_edit_button_srgb(&mut self.settings.btn_from)
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.label(
+                                RichText::new(if self.settings.btn_gradient {
+                                    "Цвет 1"
+                                } else {
+                                    "Цвет"
+                                })
+                                .size(11.0 * k)
+                                .color(muted_color()),
+                            );
+                            if self.settings.btn_gradient {
+                                ui.add_space(12.0 * k);
+                                if ui
+                                    .color_edit_button_srgb(&mut self.settings.btn_to)
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                ui.label(
+                                    RichText::new("Цвет 2")
+                                        .size(11.0 * k)
+                                        .color(muted_color()),
+                                );
+                            }
+                        });
+                        ui.add_space(6.0 * k);
+                        let _ = button(ui, "Пример кнопки", BtnKind::Primary, k);
+                        ui.add_space(4.0 * k);
+                        if button(
+                            ui,
+                            "Сбросить цвет кнопок",
+                            BtnKind::Ghost,
+                            k,
+                        )
+                        .clicked()
+                        {
+                            self.settings.btn_from = default_btn_from();
+                            self.settings.btn_to = default_btn_to();
+                            self.settings.btn_gradient = false;
+                            changed = true;
+                        }
+
+                        ui.add_space(14.0 * k);
+                        caption(ui, "НАДПИСИ", k);
+                        ui.add_space(4.0 * k);
+                        ui.horizontal(|ui| {
+                            if chip(
+                                ui,
+                                "Цвет",
+                                !self.settings.text_gradient,
+                                k,
+                            )
+                            .clicked()
+                            {
+                                self.settings.text_gradient = false;
+                                changed = true;
+                            }
+                            if chip(
+                                ui,
+                                "Градиент",
+                                self.settings.text_gradient,
+                                k,
+                            )
+                            .clicked()
+                            {
+                                self.settings.text_gradient = true;
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(4.0 * k);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .color_edit_button_srgb(&mut self.settings.text_from)
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.label(
+                                RichText::new(if self.settings.text_gradient {
+                                    "Цвет 1"
+                                } else {
+                                    "Цвет"
+                                })
+                                .size(11.0 * k)
+                                .color(muted_color()),
+                            );
+                            if self.settings.text_gradient {
+                                ui.add_space(12.0 * k);
+                                if ui
+                                    .color_edit_button_srgb(&mut self.settings.text_to)
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                ui.label(
+                                    RichText::new("Цвет 2")
+                                        .size(11.0 * k)
+                                        .color(muted_color()),
+                                );
+                            }
+                        });
+                        ui.add_space(6.0 * k);
+                        let (preview, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 26.0 * k),
+                            Sense::hover(),
+                        );
+                        paint_theme_text(
+                            ui.painter(),
+                            pos2(preview.left(), preview.center().y),
+                            Align2::LEFT_CENTER,
+                            "Пример надписи",
+                            FontId::proportional(15.0 * k),
+                            text_color(),
+                        );
+                        ui.add_space(4.0 * k);
+                        if button(
+                            ui,
+                            "Сбросить цвет надписей",
+                            BtnKind::Ghost,
+                            k,
+                        )
+                        .clicked()
+                        {
+                            self.settings.text_from = default_text_from();
+                            self.settings.text_to = default_text_to();
+                            self.settings.text_gradient = false;
+                            changed = true;
+                        }
+
                         ui.add_space(18.0 * k);
                         caption(ui, "ФОН", k);
                         ui.add_space(4.0 * k);
@@ -2236,7 +2852,7 @@ impl App {
                                 ui.label(
                                     RichText::new("Цвет 1")
                                         .size(11.0 * k)
-                                        .color(MUTED),
+                                        .color(muted_color()),
                                 );
                                 ui.add_space(14.0 * k);
                                 if ui
@@ -2248,7 +2864,7 @@ impl App {
                                 ui.label(
                                     RichText::new("Цвет 2")
                                         .size(11.0 * k)
-                                        .color(MUTED),
+                                        .color(muted_color()),
                                 );
                             });
                             ui.add_space(4.0 * k);
@@ -2263,7 +2879,7 @@ impl App {
                                     "Плавно переливается на фоне приложения.",
                                 )
                                 .size(10.5 * k)
-                                .color(FAINT),
+                                .color(faint_color()),
                             );
                         }
 
@@ -2293,7 +2909,7 @@ impl App {
                         {
                             changed = true;
                         }
-                        ui.label(RichText::new("Начало").size(11.0 * k).color(MUTED));
+                        ui.label(RichText::new("Начало").size(11.0 * k).color(muted_color()));
                         ui.add_space(14.0 * k);
                         if ui
                             .color_edit_button_srgb(&mut self.settings.title_to)
@@ -2301,7 +2917,7 @@ impl App {
                         {
                             changed = true;
                         }
-                        ui.label(RichText::new("Конец").size(11.0 * k).color(MUTED));
+                        ui.label(RichText::new("Конец").size(11.0 * k).color(muted_color()));
                     });
                     ui.add_space(4.0 * k);
                     if button(ui, "Сбросить цвета", BtnKind::Ghost, k).clicked() {
@@ -2320,7 +2936,7 @@ impl App {
                              проверка продолжится в фоне.",
                         )
                         .size(12.0 * k)
-                        .color(MUTED),
+                        .color(muted_color()),
                     );
                     ui.add_space(6.0 * k);
                     if button(ui, "Проверить уведомление", BtnKind::Ghost, k).clicked() {
@@ -2334,7 +2950,7 @@ impl App {
                     ui.label(
                         RichText::new("Запускать LUMORA свёрнутой при входе в Windows.")
                             .size(12.0 * k)
-                            .color(MUTED),
+                            .color(muted_color()),
                     );
                     ui.add_space(6.0 * k);
                     if button(
@@ -2370,7 +2986,7 @@ impl App {
                             "Сейчас: выключен"
                         })
                         .size(10.5 * k)
-                        .color(FAINT),
+                        .color(faint_color()),
                     );
 
                     ui.add_space(18.0 * k);
@@ -2389,7 +3005,7 @@ impl App {
                                 egui::Label::new(
                                     RichText::new(path.as_str())
                                         .size(11.0 * k)
-                                        .color(MUTED),
+                                        .color(muted_color()),
                                 )
                                 .selectable(true),
                             );
@@ -2400,7 +3016,7 @@ impl App {
                             "Прикреплённые файлы лежат в папке lumora-files рядом с базой данных.",
                         )
                         .size(10.5 * k)
-                        .color(FAINT),
+                        .color(faint_color()),
                     );
                     ui.add_space(6.0 * k);
                     ui.horizontal(|ui| {
@@ -2421,7 +3037,7 @@ impl App {
                         ui.label(
                             RichText::new(self.settings_msg.as_str())
                                 .size(11.0 * k)
-                                .color(MUTED),
+                                .color(muted_color()),
                         );
                     }
 
@@ -2431,7 +3047,7 @@ impl App {
                     ui.label(
                         RichText::new(format!("{APP_NAME} {APP_VERSION}"))
                             .size(11.0 * k)
-                            .color(FAINT),
+                            .color(faint_color()),
                     );
                 });
         });
@@ -2472,9 +3088,9 @@ fn window_button(ui: &mut egui::Ui, p: &egui::Painter, center: Pos2, kind: u8) -
         },
     );
     let col = if is_close {
-        lerp_color(MUTED, Color32::WHITE, t)
+        lerp_color(muted_color(), Color32::WHITE, t)
     } else {
-        lerp_color(MUTED, TEXT, t)
+        lerp_color(muted_color(), text_color(), t)
     };
     let c = rect.center();
     let stroke = Stroke::new(1.2_f32, col);
@@ -2510,15 +3126,16 @@ fn column_header(ui: &mut egui::Ui, title: &str, count: usize) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
     let p = ui.painter().clone();
     let font = FontId::proportional(10.5);
-    p.text(
+    paint_theme_text(
+        &p,
         pos2(rect.left(), rect.center().y),
         Align2::LEFT_CENTER,
         title,
         font.clone(),
-        MUTED,
+        muted_color(),
     );
     let title_w = p
-        .layout_no_wrap(title.to_string(), font, MUTED)
+        .layout_no_wrap(title.to_string(), font, muted_color())
         .size()
         .x;
     p.text(
@@ -2526,7 +3143,7 @@ fn column_header(ui: &mut egui::Ui, title: &str, count: usize) {
         Align2::LEFT_CENTER,
         count.to_string(),
         FontId::proportional(10.0),
-        FAINT,
+        faint_color(),
     );
     ui.add_space(8.0);
 }
@@ -2541,7 +3158,7 @@ fn categories_button(ui: &mut egui::Ui, count: usize) -> egui::Response {
     p.rect_filled(
         rect,
         CornerRadius::same(13),
-        lerp_color(BORDER, BORDER_HOVER, t),
+        lerp_color(BORDER, button_color(), t * 0.7),
     );
     p.rect_filled(
         rect.shrink(1.0),
@@ -2550,7 +3167,7 @@ fn categories_button(ui: &mut egui::Ui, count: usize) -> egui::Response {
     );
 
     let c = pos2(rect.left() + 24.0, rect.center().y);
-    let icon_col = lerp_color(FAINT, MUTED, t);
+    let icon_col = lerp_color(faint_color(), button_color(), 0.35 + 0.65 * t);
     for (dx, dy) in [(-4.5, -4.5), (0.5, -4.5), (-4.5, 0.5), (0.5, 0.5)] {
         p.rect_filled(
             Rect::from_min_size(
@@ -2562,16 +3179,17 @@ fn categories_button(ui: &mut egui::Ui, count: usize) -> egui::Response {
         );
     }
 
-    p.with_clip_rect(Rect::from_min_max(
+    let text_painter = p.with_clip_rect(Rect::from_min_max(
         pos2(rect.left() + 46.0, rect.top()),
         pos2(rect.right() - 48.0, rect.bottom()),
-    ))
-    .text(
+    ));
+    paint_theme_text(
+        &text_painter,
         pos2(rect.left() + 46.0, rect.center().y),
         Align2::LEFT_CENTER,
         "Открыть категории",
         FontId::proportional(13.5),
-        lerp_color(TEXT, Color32::WHITE, t * 0.35),
+        text_color(),
     );
 
     p.text(
@@ -2579,11 +3197,11 @@ fn categories_button(ui: &mut egui::Ui, count: usize) -> egui::Response {
         Align2::RIGHT_CENTER,
         count.to_string(),
         FontId::proportional(10.5),
-        FAINT,
+        faint_color(),
     );
 
     let chev = pos2(rect.right() - 15.0, rect.center().y);
-    let chev_col = lerp_color(FAINT, TEXT, t);
+    let chev_col = lerp_color(faint_color(), button_color(), 0.35 + 0.65 * t);
     p.line_segment(
         [
             pos2(chev.x - 3.0, chev.y - 5.0),
@@ -2615,64 +3233,118 @@ fn entries_label(n: usize) -> String {
 
 fn category_row(
     ui: &mut egui::Ui,
-    category: &Category,
+    category: Option<&Category>,
     count: usize,
     k: f32,
-) -> bool {
+    can_delete: bool,
+) -> (bool, bool, bool) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 58.0 * k), Sense::hover());
+    let key = category.map(|c| c.id);
+    let row_id = ui.id().with(("category_open", key));
+    let row = ui.interact(rect, row_id, Sense::click());
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(row_id.with("hover"), row.hovered(), 0.13);
     let p = ui.painter();
     p.rect_filled(
         rect,
         CornerRadius::same((11.0 * k) as u8),
-        BORDER,
+        lerp_color(BORDER, button_color(), t * 0.6),
     );
     p.rect_filled(
         rect.shrink(1.0),
         CornerRadius::same((10.0 * k) as u8),
-        CARD,
+        lerp_color(CARD, CARD_HOVER, t),
     );
 
+    let name = category
+        .map(|c| c.name.as_str())
+        .unwrap_or("Без категории");
     let clip = Rect::from_min_max(
         pos2(rect.left() + 16.0 * k, rect.top()),
-        pos2(rect.right() - 56.0 * k, rect.bottom()),
+        pos2(
+            rect.right() - if can_delete { 84.0 } else { 56.0 } * k,
+            rect.bottom(),
+        ),
     );
-    p.with_clip_rect(clip).text(
+    let text_painter = p.with_clip_rect(clip);
+    paint_theme_text(
+        &text_painter,
         pos2(rect.left() + 16.0 * k, rect.top() + 22.0 * k),
         Align2::LEFT_CENTER,
-        &category.name,
+        name,
         FontId::proportional(14.0 * k),
-        TEXT,
+        text_color(),
     );
     p.text(
         pos2(rect.left() + 16.0 * k, rect.top() + 41.0 * k),
         Align2::LEFT_CENTER,
         entries_label(count),
         FontId::proportional(10.0 * k),
-        MUTED,
+        muted_color(),
     );
+
+    let mut remove = false;
+    let mut delete_hovered = false;
+    if can_delete {
+        let del_rect = Rect::from_center_size(
+            pos2(rect.right() - 58.0 * k, rect.center().y),
+            Vec2::splat(26.0 * k),
+        );
+        let del_id = ui.id().with(("category_delete", key));
+        let del = ui.interact(del_rect, del_id, Sense::click());
+        let del_t = ui
+            .ctx()
+            .animate_bool_with_time(del_id.with("hover"), del.hovered(), 0.12);
+        p.rect_filled(
+            del_rect,
+            CornerRadius::same((7.0 * k) as u8),
+            lerp_color(Color32::TRANSPARENT, Color32::from_rgb(42, 22, 24), del_t),
+        );
+        let dc = del_rect.center();
+        let dcol = lerp_color(faint_color(), DANGER, del_t);
+        p.line_segment(
+            [
+                dc + vec2(-4.0 * k, -4.0 * k),
+                dc + vec2(4.0 * k, 4.0 * k),
+            ],
+            Stroke::new(1.3_f32, dcol),
+        );
+        p.line_segment(
+            [
+                dc + vec2(4.0 * k, -4.0 * k),
+                dc + vec2(-4.0 * k, 4.0 * k),
+            ],
+            Stroke::new(1.3_f32, dcol),
+        );
+        delete_hovered = del.hovered();
+        remove = del.clicked();
+        del.on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Удалить категорию");
+    }
 
     let btn = Rect::from_center_size(
         pos2(rect.right() - 26.0 * k, rect.center().y),
         Vec2::splat(32.0 * k),
     );
-    let id = ui.id().with(("category_add_data", category.id));
+    let id = ui.id().with(("category_add_data", key));
     let resp = ui.interact(btn, id, Sense::click());
-    let t = ui
+    let t2 = ui
         .ctx()
         .animate_bool_with_time(id, resp.hovered(), 0.13);
     p.rect_filled(
         btn,
         CornerRadius::same((8.0 * k) as u8),
-        lerp_color(BORDER, BORDER_HOVER, t),
+        lerp_color(BORDER, button_color(), 0.2 + 0.65 * t2),
     );
     p.rect_filled(
         btn.shrink(1.0 * k),
         CornerRadius::same((7.0 * k) as u8),
-        lerp_color(FIELD, CARD_HOVER, t),
+        lerp_color(FIELD, CARD_HOVER, t2),
     );
     let c = btn.center();
-    let col = lerp_color(MUTED, TEXT, t);
+    let col = lerp_color(muted_color(), button_color(), 0.4 + 0.6 * t2);
     p.line_segment(
         [c + vec2(-6.0 * k, 0.0), c + vec2(6.0 * k, 0.0)],
         Stroke::new(1.5_f32, col),
@@ -2682,9 +3354,13 @@ fn category_row(
         Stroke::new(1.5_f32, col),
     );
 
-    resp.on_hover_cursor(CursorIcon::PointingHand)
+    let add_hovered = resp.hovered();
+    let add = resp
+        .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("Добавить данные")
-        .clicked()
+        .clicked();
+    let open = row.clicked() && !add_hovered && !delete_hovered;
+    (open, add, remove)
 }
 
 fn add_tile(ui: &mut egui::Ui, salt: &str) -> egui::Response {
@@ -2696,7 +3372,7 @@ fn add_tile(ui: &mut egui::Ui, salt: &str) -> egui::Response {
     p.rect_filled(
         rect,
         CornerRadius::same(13),
-        lerp_color(BORDER, BORDER_HOVER, t),
+        lerp_color(BORDER, button_color(), 0.2 + 0.65 * t),
     );
     p.rect_filled(
         rect.shrink(1.0),
@@ -2704,7 +3380,7 @@ fn add_tile(ui: &mut egui::Ui, salt: &str) -> egui::Response {
         lerp_color(CARD, CARD_HOVER, t),
     );
     let c = rect.center();
-    let col = lerp_color(MUTED, TEXT, t);
+    let col = lerp_color(muted_color(), button_color(), 0.4 + 0.6 * t);
     p.line_segment(
         [c + vec2(-9.0, 0.0), c + vec2(9.0, 0.0)],
         Stroke::new(1.6_f32, col),
@@ -2751,7 +3427,7 @@ fn attachment_row(ui: &mut egui::Ui, a: &Attachment, k: f32) -> (bool, bool) {
         Align2::CENTER_CENTER,
         short,
         FontId::proportional(8.5 * k),
-        lerp_color(FAINT, MUTED, t),
+        lerp_color(faint_color(), muted_color(), t),
     );
 
     let text_left = rect.left() + 44.0 * k;
@@ -2765,14 +3441,14 @@ fn attachment_row(ui: &mut egui::Ui, a: &Attachment, k: f32) -> (bool, bool) {
         Align2::LEFT_CENTER,
         &a.name,
         FontId::proportional(12.0 * k),
-        lerp_color(TEXT, Color32::WHITE, t * 0.4),
+        lerp_color(text_color(), Color32::WHITE, t * 0.4),
     );
     p.with_clip_rect(clip).text(
         pos2(text_left, rect.top() + 35.0 * k),
         Align2::LEFT_CENTER,
         full,
         FontId::proportional(9.5 * k),
-        lerp_color(MUTED, TEXT, t * 0.4),
+        lerp_color(muted_color(), text_color(), t * 0.4),
     );
 
     let del_rect = Rect::from_center_size(
@@ -2790,7 +3466,7 @@ fn attachment_row(ui: &mut egui::Ui, a: &Attachment, k: f32) -> (bool, bool) {
         lerp_color(Color32::TRANSPARENT, Color32::from_rgb(42, 22, 24), del_t),
     );
     let c = del_rect.center();
-    let col = lerp_color(FAINT, DANGER, del_t);
+    let col = lerp_color(faint_color(), DANGER, del_t);
     p.line_segment(
         [
             c + vec2(-4.0 * k, -4.0 * k),
@@ -2811,7 +3487,7 @@ fn attachment_row(ui: &mut egui::Ui, a: &Attachment, k: f32) -> (bool, bool) {
         Align2::RIGHT_CENTER,
         "открыть",
         FontId::proportional(9.0 * k),
-        lerp_color(FAINT, MUTED, t),
+        lerp_color(faint_color(), muted_color(), t),
     );
 
     (resp.clicked() && !del.hovered(), del.clicked())
@@ -2827,19 +3503,21 @@ fn data_card(ui: &mut egui::Ui, id: u32, title: &str) -> egui::Response {
     p.rect_filled(
         rect,
         CornerRadius::same(11),
-        lerp_color(BORDER, BORDER_HOVER, t),
+        lerp_color(BORDER, button_color(), t * 0.7),
     );
     p.rect_filled(
         rect.shrink(1.0),
         CornerRadius::same(10),
         lerp_color(CARD, CARD_HOVER, t),
     );
-    p.with_clip_rect(rect.shrink2(vec2(16.0, 0.0))).text(
+    let text_painter = p.with_clip_rect(rect.shrink2(vec2(16.0, 0.0)));
+    paint_theme_text(
+        &text_painter,
         pos2(rect.left() + 16.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
         FontId::proportional(14.5),
-        lerp_color(TEXT, Color32::WHITE, t * 0.45),
+        lerp_color(text_color(), Color32::WHITE, t * 0.35),
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -2854,7 +3532,7 @@ fn reminder_card(ui: &mut egui::Ui, id: u32, r: &Reminder) -> egui::Response {
     p.rect_filled(
         rect,
         CornerRadius::same(11),
-        lerp_color(BORDER, BORDER_HOVER, t),
+        lerp_color(BORDER, button_color(), t * 0.7),
     );
     p.rect_filled(
         rect.shrink(1.0),
@@ -2862,15 +3540,26 @@ fn reminder_card(ui: &mut egui::Ui, id: u32, r: &Reminder) -> egui::Response {
         lerp_color(CARD, CARD_HOVER, t),
     );
     let clip = rect.shrink2(vec2(16.0, 0.0));
-    let title_base = if r.fired { MUTED } else { TEXT };
-    p.with_clip_rect(clip).text(
-        pos2(rect.left() + 16.0, rect.top() + 22.0),
-        Align2::LEFT_CENTER,
-        &r.title,
-        FontId::proportional(14.5),
-        lerp_color(title_base, Color32::WHITE, t * 0.4),
-    );
-    let date_color = if r.fired { FAINT } else { MUTED };
+    let text_painter = p.with_clip_rect(clip);
+    if r.fired {
+        p.with_clip_rect(clip).text(
+            pos2(rect.left() + 16.0, rect.top() + 22.0),
+            Align2::LEFT_CENTER,
+            &r.title,
+            FontId::proportional(14.5),
+            muted_color(),
+        );
+    } else {
+        paint_theme_text(
+            &text_painter,
+            pos2(rect.left() + 16.0, rect.top() + 22.0),
+            Align2::LEFT_CENTER,
+            &r.title,
+            FontId::proportional(14.5),
+            lerp_color(text_color(), Color32::WHITE, t * 0.35),
+        );
+    }
+    let date_color = if r.fired { faint_color() } else { muted_color() };
     let date = if r.fired {
         format!("{} · сработало", fmt_short(&r.when))
     } else {
@@ -2881,7 +3570,7 @@ fn reminder_card(ui: &mut egui::Ui, id: u32, r: &Reminder) -> egui::Response {
         Align2::LEFT_CENTER,
         date,
         FontId::proportional(11.0),
-        lerp_color(date_color, TEXT, t * 0.3),
+        lerp_color(date_color, text_color(), t * 0.3),
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -2890,6 +3579,18 @@ fn reminder_card(ui: &mut egui::Ui, id: u32, r: &Reminder) -> egui::Response {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        set_palette(Palette::from_settings(&self.settings));
+        let theme_text = text_color();
+        if self.theme_text_applied != theme_text {
+            ctx.style_mut(|style| {
+                style.visuals.override_text_color = Some(theme_text);
+                style.visuals.widgets.inactive.fg_stroke.color = theme_text;
+                style.visuals.widgets.hovered.fg_stroke.color = theme_text;
+                style.visuals.widgets.active.fg_stroke.color = theme_text;
+            });
+            self.theme_text_applied = theme_text;
+        }
+
         let zoom = self.settings.ui_scale;
         if (ctx.zoom_factor() - zoom).abs() > 0.001 {
             ctx.set_zoom_factor(zoom);
@@ -2912,11 +3613,23 @@ impl eframe::App for App {
         }
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.overlay == Overlay::DataForm && self.d_return_categories {
-                self.overlay = Overlay::Categories;
-                self.d_return_categories = false;
-            } else if self.overlay != Overlay::None {
-                self.overlay = Overlay::None;
+            match self.overlay {
+                Overlay::DataForm => {
+                    let back = self.d_back;
+                    self.d_back = Overlay::None;
+                    self.overlay = back;
+                }
+                Overlay::DataView => {
+                    let back = self.data_view_back;
+                    self.data_view_back = Overlay::None;
+                    self.overlay = back;
+                }
+                Overlay::CategoryView => self.overlay = Overlay::Categories,
+                Overlay::Categories
+                | Overlay::ReminderForm
+                | Overlay::ReminderView
+                | Overlay::Settings => self.overlay = Overlay::None,
+                Overlay::None => {}
             }
         }
 
@@ -2983,16 +3696,32 @@ impl eframe::App for App {
     }
 }
 
+fn load_icon() -> Option<egui::IconData> {
+    let image = image::load_from_memory(include_bytes!("../icon.png")).ok()?;
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(egui::IconData {
+        rgba: rgba.into_raw(),
+        width,
+        height,
+    })
+}
+
 fn main() -> eframe::Result<()> {
     let minimized = std::env::args().any(|a| a == "--minimized");
     let shared: SharedRef = Arc::new(Mutex::new(Shared::load()));
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1280.0, 860.0])
+        .with_min_inner_size([960.0, 640.0])
+        .with_decorations(false)
+        .with_title(APP_NAME);
+    if let Some(icon) = load_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 860.0])
-            .with_min_inner_size([960.0, 640.0])
-            .with_decorations(false)
-            .with_title(APP_NAME),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

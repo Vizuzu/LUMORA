@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 const APP_NAME: &str = "LUMORA";
-const APP_VERSION: &str = "1.3.1";
+const APP_VERSION: &str = "1.4.0";
 
 // ───────────────────────── Цвета ─────────────────────────
 
@@ -46,6 +46,12 @@ struct Attachment {
 }
 
 #[derive(Serialize, Deserialize, Clone)]
+struct Category {
+    id: u32,
+    name: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
 struct Entry {
     id: u32,
     title: String,
@@ -54,6 +60,8 @@ struct Entry {
     secret: bool,
     #[serde(default)]
     attachments: Vec<Attachment>,
+    #[serde(default)]
+    category_id: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -72,6 +80,8 @@ struct Store {
     entries: Vec<Entry>,
     #[serde(default)]
     reminders: Vec<Reminder>,
+    #[serde(default)]
+    categories: Vec<Category>,
     #[serde(default)]
     next_id: u32,
 }
@@ -936,7 +946,7 @@ fn note_box(ui: &mut egui::Ui, text: &str, k: f32) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Overlay {
     None,
-    Add,
+    Categories,
     DataForm,
     DataView,
     ReminderForm,
@@ -955,6 +965,12 @@ struct App {
     d_secret: bool,
     d_edit: Option<u32>,
     d_error: String,
+    d_category: Option<u32>,
+    d_return_categories: bool,
+    new_category: String,
+    category_error: String,
+    adding_category: bool,
+    focus_new_category: bool,
 
     r_title: String,
     r_note: String,
@@ -991,6 +1007,12 @@ impl App {
             d_secret: false,
             d_edit: None,
             d_error: String::new(),
+            d_category: None,
+            d_return_categories: false,
+            new_category: String::new(),
+            category_error: String::new(),
+            adding_category: false,
+            focus_new_category: false,
 
             r_title: String::new(),
             r_note: String::new(),
@@ -1198,10 +1220,15 @@ impl App {
 
     // ── колонки ──
 
-    fn data_column(&mut self, ui: &mut egui::Ui, entries: &[Entry]) {
+    fn data_column(
+        &mut self,
+        ui: &mut egui::Ui,
+        entries: &[Entry],
+        categories: &[Category],
+    ) {
         column_header(ui, "ДАННЫЕ", entries.len());
-        if add_tile(ui, "data").clicked() {
-            self.overlay = Overlay::Add;
+        if categories_button(ui, categories.len()).clicked() {
+            self.overlay = Overlay::Categories;
         }
         ui.add_space(10.0);
 
@@ -1214,19 +1241,59 @@ impl App {
                 ui.set_width(ui.available_width());
                 if entries.is_empty() {
                     ui.label(
-                        RichText::new("Добавьте данные или напоминание")
+                        RichText::new("Создайте категорию и добавьте данные")
                             .size(11.0)
                             .color(FAINT),
                     );
                     ui.add_space(8.0);
                 }
-                for e in entries {
-                    if data_card(ui, e.id, &e.title).clicked() {
-                        self.overlay_id = e.id;
-                        self.overlay = Overlay::DataView;
-                        self.copied = false;
+
+                let mut groups: Vec<(&str, Vec<&Entry>)> = Vec::new();
+                if categories.is_empty() {
+                    if !entries.is_empty() {
+                        groups.push(("", entries.iter().collect()));
                     }
-                    ui.add_space(8.0);
+                } else {
+                    for category in categories {
+                        let list: Vec<&Entry> = entries
+                            .iter()
+                            .filter(|e| e.category_id == Some(category.id))
+                            .collect();
+                        if !list.is_empty() {
+                            groups.push((category.name.as_str(), list));
+                        }
+                    }
+                    let uncategorized: Vec<&Entry> = entries
+                        .iter()
+                        .filter(|e| {
+                            e.category_id.map_or(true, |id| {
+                                !categories.iter().any(|c| c.id == id)
+                            })
+                        })
+                        .collect();
+                    if !uncategorized.is_empty() {
+                        groups.push(("Без категории", uncategorized));
+                    }
+                }
+
+                for (name, list) in groups {
+                    if !name.is_empty() {
+                        ui.label(
+                            RichText::new(name.to_uppercase())
+                                .size(9.5)
+                                .color(FAINT),
+                        );
+                        ui.add_space(6.0);
+                    }
+                    for e in list {
+                        if data_card(ui, e.id, &e.title).clicked() {
+                            self.overlay_id = e.id;
+                            self.overlay = Overlay::DataView;
+                            self.copied = false;
+                        }
+                        ui.add_space(8.0);
+                    }
+                    ui.add_space(4.0);
                 }
             });
     }
@@ -1234,7 +1301,7 @@ impl App {
     fn reminder_column(&mut self, ui: &mut egui::Ui, reminders: &[Reminder]) {
         column_header(ui, "НАПОМИНАНИЯ", reminders.len());
         if add_tile(ui, "reminders").clicked() {
-            self.overlay = Overlay::Add;
+            self.start_reminder_form();
         }
         ui.add_space(10.0);
 
@@ -1274,16 +1341,35 @@ impl App {
                 self.d_value = e.value;
                 self.d_secret = e.secret;
                 self.d_edit = Some(e.id);
+                self.d_category = e.category_id;
             }
             None => {
                 self.d_title.clear();
                 self.d_value.clear();
                 self.d_secret = false;
                 self.d_edit = None;
+                self.d_category = None;
             }
         }
+        self.d_return_categories = false;
         self.d_error.clear();
         self.overlay = Overlay::DataForm;
+    }
+
+    fn start_data_form_in_category(&mut self, category_id: u32) {
+        self.start_data_form(None);
+        self.d_category = Some(category_id);
+        self.d_return_categories = true;
+        self.overlay = Overlay::DataForm;
+    }
+
+    fn data_form_back(&mut self) {
+        self.overlay = if self.d_return_categories {
+            Overlay::Categories
+        } else {
+            Overlay::None
+        };
+        self.d_return_categories = false;
     }
 
     fn start_reminder_form(&mut self) {
@@ -1350,43 +1436,150 @@ impl App {
 
     // ── диалоги ──
 
-    fn overlays(&mut self, ctx: &egui::Context, entries: &[Entry], reminders: &[Reminder]) {
+    fn overlays(
+        &mut self,
+        ctx: &egui::Context,
+        entries: &[Entry],
+        reminders: &[Reminder],
+        categories: &[Category],
+    ) {
         match self.overlay {
             Overlay::None => {}
-            Overlay::Add => self.add_dialog(ctx),
-            Overlay::DataForm => self.data_form(ctx),
-            Overlay::DataView => self.data_view(ctx, entries),
+            Overlay::Categories => self.categories_dialog(ctx, entries, categories),
+            Overlay::DataForm => self.data_form(ctx, categories),
+            Overlay::DataView => self.data_view(ctx, entries, categories),
             Overlay::ReminderForm => self.reminder_form(ctx),
             Overlay::ReminderView => self.reminder_view(ctx, reminders),
             Overlay::Settings => self.settings_dialog(ctx),
         }
     }
 
-    fn add_dialog(&mut self, ctx: &egui::Context) {
+    fn categories_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        entries: &[Entry],
+        categories: &[Category],
+    ) {
         let mut close = false;
+        let mut create = false;
         let k = self.settings.dialog_scale;
-        dialog(ctx, "add_choice", 400.0, k, self.dialog_anim, |ui| {
-            if dialog_header(ui, "ДОБАВИТЬ", "Что добавить?", k) {
+
+        dialog(ctx, "categories", 480.0, k, self.dialog_anim, |ui| {
+            if dialog_header(ui, "ДАННЫЕ", "Категории", k) {
                 close = true;
             }
-            if choice_row(ui, "Данные", "Заметка, пароль, файлы", k) {
-                self.start_data_form(None);
+
+            ui.horizontal(|ui| {
+                if add_tile(ui, "new_category").clicked() {
+                    self.adding_category = true;
+                    self.focus_new_category = true;
+                    self.category_error.clear();
+                }
+                ui.vertical(|ui| {
+                    ui.add_space(8.0 * k);
+                    ui.label(RichText::new("Новая категория").size(14.0 * k).color(TEXT));
+                    ui.add_space(2.0 * k);
+                    ui.label(
+                        RichText::new("Создать раздел для данных")
+                            .size(10.5 * k)
+                            .color(FAINT),
+                    );
+                });
+            });
+
+            if self.adding_category {
+                ui.add_space(10.0 * k);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_category)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Название категории"),
+                );
+                if self.focus_new_category {
+                    resp.request_focus();
+                    self.focus_new_category = false;
+                }
+                if !self.category_error.is_empty() {
+                    ui.add_space(4.0 * k);
+                    ui.label(
+                        RichText::new(self.category_error.as_str())
+                            .size(11.0 * k)
+                            .color(DANGER),
+                    );
+                }
+                ui.add_space(6.0 * k);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, "Создать", BtnKind::Primary, k).clicked() {
+                            create = true;
+                        }
+                        ui.add_space(4.0 * k);
+                        if button(ui, "Отмена", BtnKind::Ghost, k).clicked() {
+                            self.adding_category = false;
+                            self.new_category.clear();
+                            self.category_error.clear();
+                        }
+                    });
+                });
             }
-            ui.add_space(8.0 * k);
-            if choice_row(ui, "Напоминание", "Дата и время события", k) {
-                self.start_reminder_form();
-            }
-            ui.add_space(8.0 * k);
-            if button(ui, "Отмена", BtnKind::Ghost, k).clicked() {
-                close = true;
+
+            ui.add_space(16.0 * k);
+            if categories.is_empty() {
+                ui.label(
+                    RichText::new("Пока нет категорий. Нажмите «+», чтобы создать первую.")
+                        .size(11.0 * k)
+                        .color(FAINT),
+                );
+            } else {
+                let max_h = ui.ctx().screen_rect().height() * 0.42;
+                ScrollArea::vertical()
+                    .id_salt("lumora_categories_scroll")
+                    .max_height(max_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for category in categories {
+                            let count = entries
+                                .iter()
+                                .filter(|e| e.category_id == Some(category.id))
+                                .count();
+                            if category_row(ui, category, count, k) {
+                                self.start_data_form_in_category(category.id);
+                            }
+                            ui.add_space(8.0 * k);
+                        }
+                    });
             }
         });
+
+        if create {
+            let name = self.new_category.trim().to_string();
+            if name.is_empty() {
+                self.category_error = "Введите название".to_string();
+            } else if name.chars().count() > 32 {
+                self.category_error = "Название длиннее 32 символов".to_string();
+            } else if categories
+                .iter()
+                .any(|c| c.name.to_lowercase() == name.to_lowercase())
+            {
+                self.category_error = "Такая категория уже есть".to_string();
+            } else {
+                let mut g = lock(&self.shared);
+                g.store.next_id += 1;
+                let id = g.store.next_id;
+                g.store.categories.push(Category { id, name });
+                save(&mut g);
+                drop(g);
+                self.new_category.clear();
+                self.category_error.clear();
+                self.adding_category = false;
+            }
+        }
         if close {
             self.overlay = Overlay::None;
         }
     }
 
-    fn data_form(&mut self, ctx: &egui::Context) {
+    fn data_form(&mut self, ctx: &egui::Context, categories: &[Category]) {
         let editing = self.d_edit.is_some();
         let mut close = false;
         let mut submit = false;
@@ -1405,6 +1598,35 @@ impl App {
             ) {
                 close = true;
             }
+
+            ui.label(RichText::new("Категория").size(11.0 * k).color(MUTED));
+            ui.add_space(3.0 * k);
+            ui.horizontal_wrapped(|ui| {
+                if chip(ui, "Без категории", self.d_category.is_none(), k).clicked() {
+                    self.d_category = None;
+                }
+                for category in categories {
+                    if chip(
+                        ui,
+                        &category.name,
+                        self.d_category == Some(category.id),
+                        k,
+                    )
+                    .clicked()
+                    {
+                        self.d_category = Some(category.id);
+                    }
+                }
+            });
+            if categories.is_empty() {
+                ui.add_space(4.0 * k);
+                ui.label(
+                    RichText::new("Категории создаются в разделе «Категории».")
+                        .size(10.0 * k)
+                        .color(FAINT),
+                );
+            }
+            ui.add_space(10.0 * k);
 
             ui.label(RichText::new("Название").size(11.0 * k).color(MUTED));
             ui.add_space(3.0 * k);
@@ -1464,7 +1686,7 @@ impl App {
         });
 
         if close {
-            self.overlay = Overlay::None;
+            self.data_form_back();
         }
         if submit {
             let title = self.d_title.trim().to_string();
@@ -1474,12 +1696,14 @@ impl App {
                 let value = self.d_value.clone();
                 let secret = self.d_secret;
                 let edit = self.d_edit;
+                let category_id = self.d_category;
                 let mut g = lock(&self.shared);
                 if let Some(id) = edit {
                     if let Some(e) = g.store.entries.iter_mut().find(|e| e.id == id) {
                         e.title = title;
                         e.value = value;
                         e.secret = secret;
+                        e.category_id = category_id;
                     }
                 } else {
                     g.store.next_id += 1;
@@ -1490,17 +1714,23 @@ impl App {
                         value,
                         secret,
                         attachments: Vec::new(),
+                        category_id,
                     });
                 }
                 save(&mut g);
                 drop(g);
-                self.overlay = Overlay::None;
+                self.data_form_back();
                 self.d_error.clear();
             }
         }
     }
 
-    fn data_view(&mut self, ctx: &egui::Context, entries: &[Entry]) {
+    fn data_view(
+        &mut self,
+        ctx: &egui::Context,
+        entries: &[Entry],
+        categories: &[Category],
+    ) {
         let Some(entry) = entries.iter().find(|e| e.id == self.overlay_id).cloned() else {
             self.overlay = Overlay::None;
             return;
@@ -1513,6 +1743,15 @@ impl App {
             entry.value.clone()
         };
         let k = self.settings.dialog_scale;
+        let category_name = entry
+            .category_id
+            .and_then(|id| categories.iter().find(|c| c.id == id))
+            .map(|c| c.name.clone());
+        let header_caption = if let Some(name) = category_name {
+            format!("ДАННЫЕ · {}", name.to_uppercase())
+        } else {
+            "ДАННЫЕ".to_string()
+        };
 
         let mut close = false;
         let mut edit = false;
@@ -1520,7 +1759,7 @@ impl App {
         let mut delete_file: Option<String> = None;
 
         dialog(ctx, "data_view", 460.0, k, self.dialog_anim, |ui| {
-            if dialog_header(ui, "ДАННЫЕ", &entry.title, k) {
+            if dialog_header(ui, &header_caption, &entry.title, k) {
                 close = true;
             }
 
@@ -2292,6 +2531,162 @@ fn column_header(ui: &mut egui::Ui, title: &str, count: usize) {
     ui.add_space(8.0);
 }
 
+fn categories_button(ui: &mut egui::Ui, count: usize) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 58.0), Sense::click());
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(Id::new("categories_button"), resp.hovered(), 0.13);
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        CornerRadius::same(13),
+        lerp_color(BORDER, BORDER_HOVER, t),
+    );
+    p.rect_filled(
+        rect.shrink(1.0),
+        CornerRadius::same(12),
+        lerp_color(CARD, CARD_HOVER, t),
+    );
+
+    let c = pos2(rect.left() + 24.0, rect.center().y);
+    let icon_col = lerp_color(FAINT, MUTED, t);
+    for (dx, dy) in [(-4.5, -4.5), (0.5, -4.5), (-4.5, 0.5), (0.5, 0.5)] {
+        p.rect_filled(
+            Rect::from_min_size(
+                pos2(c.x + dx, c.y + dy),
+                Vec2::splat(4.0),
+            ),
+            CornerRadius::same(1),
+            icon_col,
+        );
+    }
+
+    p.with_clip_rect(Rect::from_min_max(
+        pos2(rect.left() + 46.0, rect.top()),
+        pos2(rect.right() - 48.0, rect.bottom()),
+    ))
+    .text(
+        pos2(rect.left() + 46.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Открыть категории",
+        FontId::proportional(13.5),
+        lerp_color(TEXT, Color32::WHITE, t * 0.35),
+    );
+
+    p.text(
+        pos2(rect.right() - 36.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        count.to_string(),
+        FontId::proportional(10.5),
+        FAINT,
+    );
+
+    let chev = pos2(rect.right() - 15.0, rect.center().y);
+    let chev_col = lerp_color(FAINT, TEXT, t);
+    p.line_segment(
+        [
+            pos2(chev.x - 3.0, chev.y - 5.0),
+            pos2(chev.x + 2.0, chev.y),
+        ],
+        Stroke::new(1.4_f32, chev_col),
+    );
+    p.line_segment(
+        [
+            pos2(chev.x + 2.0, chev.y),
+            pos2(chev.x - 3.0, chev.y + 5.0),
+        ],
+        Stroke::new(1.4_f32, chev_col),
+    );
+
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn entries_label(n: usize) -> String {
+    let word = if n % 10 == 1 && n % 100 != 11 {
+        "запись"
+    } else if (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) {
+        "записи"
+    } else {
+        "записей"
+    };
+    format!("{n} {word}")
+}
+
+fn category_row(
+    ui: &mut egui::Ui,
+    category: &Category,
+    count: usize,
+    k: f32,
+) -> bool {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 58.0 * k), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        CornerRadius::same((11.0 * k) as u8),
+        BORDER,
+    );
+    p.rect_filled(
+        rect.shrink(1.0),
+        CornerRadius::same((10.0 * k) as u8),
+        CARD,
+    );
+
+    let clip = Rect::from_min_max(
+        pos2(rect.left() + 16.0 * k, rect.top()),
+        pos2(rect.right() - 56.0 * k, rect.bottom()),
+    );
+    p.with_clip_rect(clip).text(
+        pos2(rect.left() + 16.0 * k, rect.top() + 22.0 * k),
+        Align2::LEFT_CENTER,
+        &category.name,
+        FontId::proportional(14.0 * k),
+        TEXT,
+    );
+    p.text(
+        pos2(rect.left() + 16.0 * k, rect.top() + 41.0 * k),
+        Align2::LEFT_CENTER,
+        entries_label(count),
+        FontId::proportional(10.0 * k),
+        MUTED,
+    );
+
+    let btn = Rect::from_center_size(
+        pos2(rect.right() - 26.0 * k, rect.center().y),
+        Vec2::splat(32.0 * k),
+    );
+    let id = ui.id().with(("category_add_data", category.id));
+    let resp = ui.interact(btn, id, Sense::click());
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(id, resp.hovered(), 0.13);
+    p.rect_filled(
+        btn,
+        CornerRadius::same((8.0 * k) as u8),
+        lerp_color(BORDER, BORDER_HOVER, t),
+    );
+    p.rect_filled(
+        btn.shrink(1.0 * k),
+        CornerRadius::same((7.0 * k) as u8),
+        lerp_color(FIELD, CARD_HOVER, t),
+    );
+    let c = btn.center();
+    let col = lerp_color(MUTED, TEXT, t);
+    p.line_segment(
+        [c + vec2(-6.0 * k, 0.0), c + vec2(6.0 * k, 0.0)],
+        Stroke::new(1.5_f32, col),
+    );
+    p.line_segment(
+        [c + vec2(0.0, -6.0 * k), c + vec2(0.0, 6.0 * k)],
+        Stroke::new(1.5_f32, col),
+    );
+
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("Добавить данные")
+        .clicked()
+}
+
 fn add_tile(ui: &mut egui::Ui, salt: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(58.0), Sense::click());
     let t = ui
@@ -2491,56 +2886,6 @@ fn reminder_card(ui: &mut egui::Ui, id: u32, r: &Reminder) -> egui::Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-fn choice_row(ui: &mut egui::Ui, title: &str, sub: &str, k: f32) -> bool {
-    let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 64.0 * k), Sense::click());
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(Id::new(("choice_row", title)), resp.hovered(), 0.13);
-    let p = ui.painter();
-    p.rect_filled(
-        rect,
-        CornerRadius::same((11.0 * k) as u8),
-        lerp_color(BORDER, BORDER_HOVER, t),
-    );
-    p.rect_filled(
-        rect.shrink(1.0 * k),
-        CornerRadius::same((10.0 * k) as u8),
-        lerp_color(CARD, CARD_HOVER, t),
-    );
-    p.text(
-        pos2(rect.left() + 16.0 * k, rect.top() + 23.0 * k),
-        Align2::LEFT_CENTER,
-        title,
-        FontId::proportional(14.5 * k),
-        lerp_color(TEXT, Color32::WHITE, t * 0.4),
-    );
-    p.text(
-        pos2(rect.left() + 16.0 * k, rect.top() + 44.0 * k),
-        Align2::LEFT_CENTER,
-        sub,
-        FontId::proportional(11.0 * k),
-        lerp_color(MUTED, TEXT, t * 0.35),
-    );
-    let c = pos2(rect.right() - 20.0 * k, rect.center().y);
-    let col = lerp_color(FAINT, TEXT, t);
-    p.line_segment(
-        [
-            pos2(c.x - 3.0 * k, c.y - 5.0 * k),
-            pos2(c.x + 2.0 * k, c.y),
-        ],
-        Stroke::new(1.4_f32, col),
-    );
-    p.line_segment(
-        [
-            pos2(c.x + 2.0 * k, c.y),
-            pos2(c.x - 3.0 * k, c.y + 5.0 * k),
-        ],
-        Stroke::new(1.4_f32, col),
-    );
-    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
-
 // ───────────────────────── Приложение: кадр ─────────────────────────
 
 impl eframe::App for App {
@@ -2566,8 +2911,13 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
 
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.overlay != Overlay::None {
-            self.overlay = Overlay::None;
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.overlay == Overlay::DataForm && self.d_return_categories {
+                self.overlay = Overlay::Categories;
+                self.d_return_categories = false;
+            } else if self.overlay != Overlay::None {
+                self.overlay = Overlay::None;
+            }
         }
 
         if self.overlay == Overlay::None {
@@ -2585,11 +2935,12 @@ impl eframe::App for App {
             }
         }
 
-        let (entries, mut reminders, error, alerts) = {
+        let (entries, mut reminders, categories, error, alerts) = {
             let g = lock(&self.shared);
             (
                 g.store.entries.clone(),
                 g.store.reminders.clone(),
+                g.store.categories.clone(),
                 g.error.clone(),
                 g.alerts.clone(),
             )
@@ -2613,7 +2964,7 @@ impl eframe::App for App {
 
                 ui.spacing_mut().item_spacing.x = 26.0;
                 ui.columns(2, |cols| {
-                    self.data_column(&mut cols[0], &entries);
+                    self.data_column(&mut cols[0], &entries, &categories);
                     self.reminder_column(&mut cols[1], &reminders);
                 });
             });
@@ -2628,7 +2979,7 @@ impl eframe::App for App {
         let raw = (((now - self.dialog_start) / 0.16) as f32).clamp(0.0, 1.0);
         self.dialog_anim = 1.0 - (1.0 - raw).powi(3);
 
-        self.overlays(ctx, &entries, &reminders);
+        self.overlays(ctx, &entries, &reminders, &categories);
     }
 }
 
